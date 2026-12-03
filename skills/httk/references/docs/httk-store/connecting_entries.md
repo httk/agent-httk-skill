@@ -83,6 +83,28 @@ rows = search.results(result=result)
 Use a record-valued field when the target is needed to reconstruct the source
 value, or when the exact target revision matters.
 
+### Import records
+
+Import records (`httk.core.ImportRecord` and the typed
+`httk.atomistic.ASUStructureImportRecord`, `UnitcellStructureImportRecord` and
+`CIFStructureImportRecord`) are served as the `_httk_imports` entry type once a
+store declares the family explicitly, together with the families of what they
+embed: `entry_records={ImportEntry: (ImportRecord, ASUStructureImportRecord, ...),
+StructureEntry: (...), FileEntry: FileRecord}`. Every property is served
+(`_httk_source_uri`, `_httk_importer`, `_httk_status`, `_httk_error`,
+`_httk_repaired`, `_httk_imported_at`, ...; `_httk_reports` is response-only).
+The relationships are the record-valued fields: `structures` (the imported
+structure) and `files` (the source file). To go from an entry to its import
+record, filter `imports` on the relationship, e.g.
+`structures.id HAS "<structure id>"` (or its alias
+`_httk_relationships.structures.id`). A record kind without the field (the
+base `ImportRecord` has no `structure`) answers the `structures.id` filters,
+under either spelling, like a record whose `structure` or `source_file` is
+None answers `structures.id` or `files.id`: `HAS` matches nothing there,
+`HAS ONLY` matches vacuously.
+Relationship filtering is SQL-only; Mongo stored serving has no relationship
+handlers.
+
 ## Strong links: immutable semantic edges
 
 A `StrongLink` field contains edge records rather than target objects. Each
@@ -124,6 +146,13 @@ edge values are record content, changing an id, type, or label changes the
 source content identity. The `StrongLink` marker itself is code-only serving
 metadata and does not enter content identity or the persisted schema
 fingerprint.
+
+As written, the edges are shared rows of the `core_run_edge` table behind a
+link table per field. The built-in `Run` and every built-in `product_of` field
+also mark the edge fields `Inline()`, so each field's own child table holds the
+`label`, `entry_type` and `entry_id` columns instead (see
+[Declaring a storable class](details/db-records.md#declaring-a-storable-class)).
+Both layouts serve, filter and search identically.
 
 The declaration gives the relationship semantic names. With the usual `httk`
 provider prefix, the example serves `_httk_has_input` on the run and derives
@@ -220,6 +249,56 @@ configuration raises `ValueError`.
 
 Use a weak link for membership, tagging, ownership, or other curation that an
 operator may change without asserting a new scientific record revision.
+
+## Standard links: references, notes, tags and external entries
+
+Every entry record (a dataclass with `id` and `immutable_id` fields) is linkable
+without declaring anything under four weak-link names, all exposed as OPTIMADE
+relationships: `references` (`ReferenceRecord`), `notes` (`Note`), `tags`
+(`Tag`) and `external` (`ExternalDatabaseEntry`). The targets are the
+``httk.core.curation`` records; a store declaring any entry record also gets
+their four families automatically. A declared link, field or stored property of
+the same name wins. Targets are content-deduplicated, so a shared `Note` is not
+edited in place: unlink it and link a new one. An `ExternalDatabaseEntry` names
+the provider (its OPTIMADE provider prefix, e.g. `"cod"`), the provider's
+database (`None` for its only or main one) and the entry id. Its `role` is part
+of its identity (`None` is a general relation, `"origin"` means the linking
+entry was obtained from that external entry); `url` is not.
+
+```python
+import datetime
+
+from httk.core import Run, RunEntry
+from httk.core.curation import ExternalDatabaseEntry, Note, Tag
+from httk.store import EntryIdScheme
+from httk.store.backend.sql import SqliteStore
+
+store = SqliteStore(":memory:", entry_records={RunEntry: Run}, entry_ids=EntryIdScheme("example.org", "1"))
+run = store.fetch(Run, store.save(Run(source_id="ws:job")), eager=True)
+other = store.fetch(Run, store.save(Run(source_id="ws:other")), eager=True)
+
+note = Note(datetime.datetime(2026, 11, 25, tzinfo=datetime.UTC), "curator", "Removed a stray loop.")
+links = [
+    (run, "notes", note),
+    (run, "tags", Tag("source", "cod")),
+    (run, "external", ExternalDatabaseEntry("cod", None, "1000000", role="origin")),
+    (other, "external", ExternalDatabaseEntry("cod", None, "1000001")),  # general relation
+]
+for source, name, target in links:
+    store.link(source, name, store.fetch(type(target), store.save(target), eager=True))
+
+search = store.searcher(only_latest=True)
+v = search.variable(Run)
+lk = v.links.external  # one linked entry must satisfy both conditions
+search.add((lk.database_provider == "cod") & (lk.role == "origin"))
+print([row.values[0].source_id for row in search.results(v=v)])
+```
+
+The query matches only `ws:job`: `lk` is one linked entry that must satisfy
+both conditions, while a fresh `v.links.external` access constrains an
+independent entry. A bulk ingest attaches the same links through
+`bulk.save(obj, links={...})`; see
+[Bulk ingestion](details/db-bulk-ingestion.md#contract).
 
 ## Serving requirements and deeper details
 

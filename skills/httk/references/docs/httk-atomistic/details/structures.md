@@ -128,7 +128,7 @@ interpretation; class instances are selected by their type.
 ## Notes
 
 - A `UnitcellStructure` is already the unit-cell backend and a length-3 triple uses
-  `PlainStructure`. A malformed triple raises `TypeError` from `create`.
+  `PlainStructure`. A malformed triple is accepted by no backend, so the view raises `TypeError`.
   Pass `kind="unitcell"` or `kind="plain"` to force an interpretation.
 - `UnitcellStructureView` and the `*View` views are lazy per component: each backend
   accessor is normalized on first access. `PlainStructureView`, `PlainCellView`,
@@ -407,6 +407,60 @@ disordered numeric entry follow the rounded concentrations described above, so t
 the exact entry's formula, and a served formula can differ in its last digits from the one a
 live provider computes from the exact interface.
 
+### Structure records and their source file
+
+`UnitcellStructureRecord.from_structure(structure)` (and `ASUStructureRecord.from_structure`
+for an asymmetric unit) builds the complete nested storage record of a structure value;
+`store.save(structure)` does the same internally. A unit-cell record (exact or numeric) can
+also name the verbatim file the structure was read from in its record-only `source_file` field, an
+`httk.core.FileRecord`: set it with `dataclasses.replace(record, source_file=...)` on the
+result of `from_structure`. It is not part of the structure value, so it is dropped when the
+record is presented as a structure again, and a record without it keeps its content id.
+
+### Import records of structures
+
+`ASUStructureImportRecord`, `UnitcellStructureImportRecord` and `CIFStructureImportRecord` are
+`httk.core.ImportRecord` subclasses (`imports` family) that embed the imported structure's record
+in a `structure` field, set exactly when `status` is `"imported"`; build it with
+`ASUStructureRecord.from_structure`, `UnitcellStructureRecord.from_structure` or, for a CIF block,
+`CIFStructureRecord(**project_storage_record(CIFStructureRecord, block))`, which keeps the block's
+items as searchable rows and its bulky reflection data as one compressed value
+([storing CIF blocks](cif.md#storing-and-serving-cif-blocks)). The structure is part of
+the import's content identity. Saving the import stores the structure once, shared by imports of
+equal structures from different sources, with its own entry id, fetchable, searchable and served in
+OPTIMADE `structures` listings as a `structures` record. `bulk.save(..., promote=<the structure's
+record class>)`, or saving the structure itself, only marks it a main entry rather than a dependency
+of the import record: in a SQL store a main row is a garbage-collection root of `store.fsck` and has
+a row in a multi-record family's entry dispatch. Searching, fetching and serving do not depend on it.
+`store.referring(...)` or a searcher join on `structure` finds the imports of a stored structure.
+
+```python
+from httk.core import ImportEntry, ImportRecord, ImportReport
+
+from httk.atomistic import UnitcellStructureImportRecord
+
+with Backend.sqlite() as database:
+    store = SqlStore(
+        database,
+        entry_ids=EntryIdScheme("example", "1"),
+        entry_records={
+            StructureEntry: (UnitcellStructureRecord,),
+            ImportEntry: (ImportRecord, UnitcellStructureImportRecord),
+        },
+    )
+    with store.bulk_ingest() as bulk:
+        bulk.save(
+            UnitcellStructureImportRecord(
+                "poscars/nacl.vasp",
+                "my-importer 1.0",
+                "imported",
+                reports=(ImportReport("warning", "Guessed the species."),),
+                structure=UnitcellStructureRecord.from_structure(alloy),
+            ),
+            promote=UnitcellStructureRecord,
+        )
+```
+
 ## Loading a POSCAR
 
 `httk.core.load` returns a `UnitcellStructure` for POSCAR and CONTCAR files. It
@@ -529,7 +583,10 @@ element): `nperiodic_dimensions`, `dimension_types`, `elements_ratios`, and the
 `chemical_formula_reduced` / `_anonymous` / `_descriptive` strings. The
 `structure.formula` convenience is an eager reduced-formula `str` view and
 raises for incomplete compositions; use `chemical_formula_reduced` when the
-documented `str | None` result is required. It also
+documented `str | None` result is required. A species concentration that is exactly
+an integer and carries no measured precision (the `1` of a species given as `"Si"` or
+read from a POSCAR) is served as the JSON integer `1`, so a structure read back from the
+response has the same content id. It also
 accepts `None` for a known entry that has no structure (structural properties then
 serve null), and can serve custom database-specific properties via an extended
 definition:

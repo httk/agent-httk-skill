@@ -62,6 +62,9 @@ The levels combine by adding one piece of information at a time. These are
 information-content relationships, not class inheritance:
 
 - BarePrototype + species assignment → BareProtostructure
+- BarePrototype + covalent bonding net → Protonettype
+- BareProtostructure + covalent bonding net → Protonetstructure
+- Protonettype + species assignment → Protonetstructure
 - BarePrototype + representative/discriminator → Prototype
 - BareProtostructure + representative/discriminator → Protostructure
 - Prototype + species assignment → Protostructure
@@ -138,8 +141,8 @@ conversion is otherwise valid.
 | Conversion boundary | Rejected | Deliberately erased |
 | --- | --- | --- |
 | Structure → `Structuretype`/`FundamentalDomainTemplate` | disorder or partial occupancy; duplicate- or multi-element species; a species whose symbol is `"X"` or `"vacancy"`; assemblies; `chemical_composition`; site moments | species identities become dummy labels; charge, spin, mass, formula metadata, `optimization_type`, `immutable_id`, `last_modified`, and molecular metadata |
-| Structure → `BareProtostructure` | assemblies; molecular structures; `chemical_composition`; site moments; a species containing `"X"` (including attached `"X"`); a site occupied only by `"vacancy"` | species become their [species classes](#species-classes): names, original names, labels, charges, spins, masses and concentration precision; formula metadata, `optimization_type`, `immutable_id`, `last_modified`, and molecular metadata |
-| Structure → `Formulatype` | a site occupied only by `"vacancy"` (it has no species class) | species identities beyond their [classes](#species-classes); disorder and partial occupancy (each site counts once) |
+| Structure → `BareProtostructure` | assemblies; molecular structures; `chemical_composition`; site moments; a species containing `"X"` (including attached `"X"`); a species with attached atoms but no constituent other than `"vacancy"` | species become their [species classes](#species-classes): names, original names, labels, charges, spins, masses and concentration precision; formula metadata, `optimization_type`, `immutable_id`, `last_modified`, and molecular metadata |
+| Structure → `Formulatype` | a species without a [class](#species-classes) | species identities beyond their [classes](#species-classes); disorder and partial occupancy (each site counts once) |
 
 `BareProtostructure` is different here: its species classes retain disorder and
 partial occupancy, with their real chemical symbols, exact concentrations and
@@ -304,7 +307,10 @@ from it:
   and constituents that round to 0 omitted (`Bi0.5Na0.5`, `Li0.76`,
   `Ag0.317Ga0.561`, `Li0.333`);
 - attached atoms follow as symbol and count, the count always written and the
-  symbols in alphabetical order (`OH2`, `NH4`, `OH1`, `K0.5Na0.5C1H3`).
+  symbols in alphabetical order (`OH2`, `NH4`, `OH1`, `K0.5Na0.5C1H3`);
+- `X0` for the vacancy class: a site occupied only by `vacancy`, or whose other
+  constituents all round to 0, and without attached atoms. Its class species is
+  `Species("X0", ["vacancy"], [1])`.
 
 A class name uses only letters, digits and `.`, so it never contains the `/`
 unusable in URLs and file names, the `-` that separates names, the `:` that
@@ -350,8 +356,15 @@ sites, in the recognized symmetry; it raises when the bond set is not invariant
 under that symmetry.
 `canonical_asu` and `canonicalize` are structure canonicalizers: they keep the
 source species and the symmetry those have (`P m -3 m` here).
-A structure with a site occupied only by `vacancy` has no classes, so its
-`Formulatype` and labels raise.
+A site occupied only by `vacancy` (a refined occupancy of 0) is a class of its
+own, `X0`, counted with its multiplicity like any class, so the prototype of a
+structure with an empty site is that of the fully occupied one: CsCl with the
+chlorine site empty is `AB_cP2_221_a_b:Cs-X0`, with the bare prototype
+`AB_cP2_221_a_b` of CsCl. `X0` is no element: formulas and compositions leave it
+out (that value's chemical formula is `Cs`). The distance bonds give an empty site
+no bonds, so it is an isolated site of the protonet. The name `X0` is reserved: a
+species containing `X` named `X0` is refused. A vacancy-only
+species with attached atoms has no class (nothing to attach them to).
 
 A structure's canonicalization preserves chirality by default: the canonical
 functions, the constructors, `from_asu` and the command line all default to
@@ -486,9 +499,9 @@ For K₂AgSbS₄ (COD 1509425) with its Ag-S and Sb-S bonds, where no classes ti
 ```
 A4B2CD                                                                   Formulatype
 A4B2CD_oP32_34_4c_abc_ab_c                                               BarePrototype
-A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@4                 Protonettype
+A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@3                 Protonettype
 A4B2CD_oP32_34_4c_abc_ab_c:S-K-Ag-Sb                                     BareProtostructure
-A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@4:S-K-Ag-Sb       Protonetstructure
+A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@3:S-K-Ag-Sb       Protonetstructure
 ```
 
 **What the parts are.** Everything after `__` describes which atoms are
@@ -525,7 +538,7 @@ groups of their own unless they have something left to say.
 symmetry copies are implied. The example therefore reads: Ag8 (shape `I`, an
 irregular site, here four-bonded) bonds to S1 and S2; Ag9 (a see-saw, `SS4`) bonds
 to S3 and S4; Sb10 (a tetrahedron, the default for four bonds, so not written)
-bonds to S1, S2, S3 and the image of S4 under operation 4 (`x+1/2,-y+1/2,z+1/2`).
+bonds to S1, S2, S3 and the image of S4 under operation 3 (`-x+1/2,y+1/2,z+1/2`).
 Those eight entries generate all 32 Ag-S and Sb-S bonds in the unit cell. The S
 sites, two-bonded and bent (`A2`, the default), open no group. Sites that appear
 nowhere, here the three K sites, have no covalent bonds. The net records covalent
@@ -600,6 +613,13 @@ without such a bond did not change. Net version 11 makes a tie by bond count fin
 at a planar (`TP3`) end, so labels only lose letters, on bonds with such an end.
 Net version 12 no longer withholds a letter when B, C, A or D sits on a partially
 occupied or mixed site, so labels only gain letters, on bonds with such a site.
+Net version 13 reads the vendored symmetry data version 0.2.0, which takes another
+branch of 300 special Wyckoff positions of the standard settings as the representative;
+a bond's operation is counted from its site's representative, so a net with a bonded
+site on such a position can change its codes (K₂AgSbS₄'s last code went from `@4` to
+`@3`). An older label string can still parse under version 13, as the canonical label of
+another net, so a label kept outside a record must be read with the net version it was
+written in.
 
 The Source column names where a symbol comes from, not its geometry. The shapes
 that predate net version 7 keep geometries of their own; three of them
@@ -866,12 +886,12 @@ asu = ASUStructure(
 
 # Ag-S and Sb-S bonds, found by the caller: (i, j, operation, n1, n2, n3)
 bonds = [
-    (1, 4, 3, 0, 0, -1), (1, 10, 1, 0, 0, 0), (2, 8, 3, 0, 0, 0), (2, 10, 1, 0, 0, 0),
-    (3, 8, 1, 1, 0, 0), (3, 10, 1, 0, 0, 0), (4, 6, 3, 0, -1, 0), (6, 10, 1, 0, 0, 0),
+    (1, 4, 3, 0, 0, -1), (1, 10, 1, 0, 0, 0), (2, 8, 1, 0, 1, 0), (2, 10, 1, 0, 0, 0),
+    (3, 8, 3, 1, 0, -1), (3, 10, 1, 0, 0, 0), (4, 6, 3, 0, -1, 0), (6, 10, 1, 0, 0, 0),
 ]
 value = Protonetstructure.from_asu(asu, bonds)
 canonical = canonical_protonetstructure(value)
-assert canonical.label == "A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@4:S-K-Ag-Sb"
+assert canonical.label == "A4B2CD_oP32_34_4c_abc_ab_c__8I~1.2_9SS4~3.4_10~1.2.3.4@3:S-K-Ag-Sb"
 assert value.shapes == ("A2", "A2", "A2", "A2", None, None, None, "I", "SS4", "T4")
 ```
 
@@ -917,6 +937,11 @@ class structure is recognized and every bond pair is matched to its nearest atom
 there; the bonds are kept if the bond set is invariant under the recognized group,
 and otherwise `from_asu` raises `ValueError` naming that group. It raises too when
 two sites with different supplied shapes merge there.
+{py:func}`~httk.atomistic.protonet_class_structure` returns the structure the labels
+classify: that recognized class structure (class species, no network), or the structure
+itself. A network found by a rule, such as {py:func}`~httk.atomistic.distance_bonds`, is
+invariant there when it is found on it, so recognise the class structure first:
+`canonical_protonetstructure(distance_bonds(protonet_class_structure(asu)))`.
 
 ### Canonical protonet labels
 
@@ -1127,8 +1152,8 @@ Every other failure raises, as before (U1):
 2. Unsupported content: a species containing the unknown symbol `X`, assemblies,
    `molecular=True` at the assigned levels, a stated `chemical_composition`, site
    moments, or a cell that is not periodic in all three directions.
-3. Species without a class: a vacancy-only species, or a species whose
-   constituents of one symbol sum to more than one site.
+3. Species without a class: a vacancy-only species with attached atoms, or a
+   species whose constituents of one symbol sum to more than one site.
 4. Disorder at levels that refuse it: a refined `Prototype` of a disordered
    structure, and `Structuretype`.
 5. A retained imprecise `WyckoffSite` representative of a refined value.
@@ -1202,6 +1227,8 @@ The families have durable, layout-independent storage records in
 | --- | --- | --- |
 | `BarePrototypeRecord` | `atomistic_bare_prototype` | `BarePrototype` |
 | `BareProtostructureRecord` | `atomistic_bare_protostructure` | `BareProtostructure` |
+| `ProtonettypeRecord` | `atomistic_protonettype` | `Protonettype` |
+| `ProtonetstructureRecord` | `atomistic_protonetstructure` | `Protonetstructure` |
 | `PrototypeRecord` | `atomistic_prototype` | `Prototype` |
 | `ProtostructureRecord` | `atomistic_protostructure` | `Protostructure` |
 | `FundamentalDomainTemplateRecord` | `atomistic_fundamental_domain_template` | `FundamentalDomainTemplate` |
@@ -1216,7 +1243,7 @@ discriminator, and store the optional representative as a nested record
 `FundamentalDomainStructureRecord` for a protostructure) and the optional
 discriminator as a plain column. `Structuretype` itself stays non-storable.
 
-All four classification records render the **httk label** (for example `AB_cF8_225_a_b` and `AB_cF8_225_a_b:Na-Cl`) as a queryable
+All six classification records render the **httk label** (for example `AB_cF8_225_a_b` and `AB_cF8_225_a_b:Na-Cl`) as a queryable
 `label` column. The content ids are unchanged by this — the label is a
 convenience and query column, not the record's identity, and it is not unique:
 the discriminator is not part of the label, so records that share occupations
@@ -1226,7 +1253,8 @@ by row (content id), never by label.
 
 The bare registry records are `atomistic-bare-prototype` (family
 `bare_prototypes`) and `atomistic-bare-protostructure` (family
-`bare_protostructures`). The refined records are `atomistic-prototype` (family `prototypes`) and
+`bare_protostructures`), the protonet records `atomistic-protonettype` (family
+`protonettypes`) and `atomistic-protonetstructure` (family `protonetstructures`). The refined records are `atomistic-prototype` (family `prototypes`) and
 `atomistic-protostructure` (family `protostructures`), with
 `atomistic-fundamental-domain-structure` in the `structures` family.
 `FundamentalDomainTemplateRecord` is an embedded component record (nested inside
@@ -1256,7 +1284,7 @@ their content identity. There are three versions, one per family:
 
 A label-rule change therefore bumps all three, while a change to the
 representative or to the net leaves the other families' records untouched. The
-label version is 4, the refined version 9 and the net version 11, since species
+label version is 4, the refined version 9 and the net version 13, since species
 classes replaced species names in every label, the hand is kept in Sohncke
 groups at every level, labels that could not be determined within the time
 budget are stored with an `X` marker, and species-class concentrations are
@@ -1271,8 +1299,9 @@ the listing order of the net segment and, since net version 7, the present shape
 `HBPY9` added, `SAPR8` dropped, and `SPY5`, `TPRS7` and `DD8` the defaults for five, seven and eight bonds)
 and, since net version 8, the supplied vocabulary (every IUPAC polyhedral symbol accepted when supplied, and `I2`
 invalid), since net version 9, irregular written as `I` without its count, since net version 10,
-the torsion letters of molecular bonds and, since net version 11, a tie by bond count final at a
-planar (`TP3`) end.
+the torsion letters of molecular bonds, since net version 11, a tie by bond count final at a
+planar (`TP3`) end, since net version 12, letters on bonds with a partially occupied or mixed
+site and, since net version 13, the representatives of symmetry data version 0.2.0.
 Any change that can change a shape the baseline detects (the defaults table, the
 ideal shapes or their order, the thresholds, the misfit rounding, the tie order,
 the metric averaging or the float conversion) is a change of the net rule. The
@@ -1281,11 +1310,13 @@ protonet records store the full shape of every site, defaults included, as
 value), and the torsion letter of every net row as `torsions` (`""` for a row
 without one, `()` for an undetermined value); the stored `label` carries the letters. Saving requires the family's current version, and turning a record of
 another version back into a value raises `ValueError` naming the family: its
-canonical form changed, so rebuild the database. Saving a protonet record also checks that its net
-is the canonical one for its bare description; a non-canonical net is rejected,
-never rewritten. Constructing a protonet value, parsing its label and saving its
-record (`__httk_validate__`) each run the net search; loading a value from a
-record does not.
+canonical form changed, so rebuild the database. A protonet record's
+`__httk_validate__` checks that its net is the canonical one for its bare
+description; a non-canonical net is rejected, never rewritten. It runs only
+when a store is asked to validate (`validate_records=True` or `validate=True`)
+or when called directly (`httk.core.storage.validate_storage_record`).
+Constructing a protonet value, parsing its label and validating its record each
+run the net search; loading a value from a record does not.
 
 ## Deferred features
 

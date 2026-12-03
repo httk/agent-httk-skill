@@ -61,8 +61,10 @@ when `results()` is declared; reference-path projections are supported.
 
 On the SQL and MongoDB backends, a field such as
 `sites: tuple[SiteRecord, ...]`, whose elements are stored records, chains into
-the element fields, with the same correlation rule on both. The condition holds
-when some element matches it:
+the element fields, with the same correlation rule on both. An `Inline()` field
+chains the same way into its rows, but the field itself cannot be compared,
+because its elements have no identity. The condition holds when some element
+matches it:
 
 ```python
 search = store.searcher()
@@ -309,7 +311,9 @@ behavior as the eager record. Classes with custom `__eq__` or `__hash__` are
 rejected for lazy rows. Each row also exposes its database `sid`.
 
 `dataclasses.replace(row, ...)` creates a new ordinary dataclass instance of
-the lazy row class and runs validation. Lazy rows intentionally reject
+the lazy row class and runs its `__post_init__`; semantic `__httk_validate__`
+validation stays opt-in (see [Storing and fetching](db-records.md#storing-and-fetching)),
+and a store asked to validate treats the row as its record class. Lazy rows intentionally reject
 `copy.copy`, `copy.deepcopy`, and pickling. Search rows bypass the store's
 identity cache: two result rows for one sid are not an identity guarantee.
 `fetch()` returns lazy rows too (see [Lazy records](db-records.md#lazy-records)); repeated

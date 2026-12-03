@@ -4,7 +4,7 @@
 
 Storability is non-intrusive: any frozen dataclass whose fields resolve is
 storable — there is no base class. The stdlib-only marker vocabulary lives in
-*httk-core* (`Indexed`, `Unique`, `Skip`, `Shape`, `StorageInfo`, `WeakLink`,
+*httk-core* (`Indexed`, `Unique`, `Skip`, `Shape`, `Inline`, `Large`, `StorageInfo`, `WeakLink`,
 `StrongLink`, `stored_property`), so domain modules can declare storable classes without
 depending on httk-store:
 
@@ -52,10 +52,70 @@ only reaches storage in `IdentitySkip` fields or records that are not
 content-deduplicated. `X | None` makes fields
 nullable, rationals and datetimes are encoded by value codecs, lists and tuples
 become child tables, and nested storable dataclasses become foreign keys (saved
-recursively first). Classes you cannot modify can be described externally with
+recursively first). The CIF decimals `DecimalScalar` and `DecimalVector` are
+stored exactly as their token text, such as `"1.2345(6)"`, in one text column
+with no float companion, so only equality filters are meaningful on them. A
+`list[T | None]` or `tuple[T | None, ...]` of a scalar or codec type `T` stores
+`None` elements, while a `None` element in a list declared without `| None`
+raises `ValueError`. A stored field name may be at most 63 UTF-8 bytes long
+(the portable identifier limit; a longer one raises `SchemaError`); see
+[Physical names](db-schema.md#physical-names) for derived table and column
+names. Classes you cannot modify can be described externally with
 `register_schema_override`. A class-level `StorageInfo(links=...)` declaration
 adds store-managed, lineage-following associations that live outside record
 fields (see [Weak links](db-relationships.md#weak-links)).
+
+A tuple or list of a frozen dataclass is by default a link table to the
+element class's own table. Declaring it
+`Annotated[tuple[SiteRow, ...], Inline()]` (or `list[SiteRow]`, optionally
+`| None`) instead stores one child table `<parent>_<field>` whose rows are
+`<parent>_sid`, `<field>_index` and the element's own columns, derived exactly
+as on a record table; there is no element table and no element identity, and
+content identity is the same in both layouts. Every element field must be a
+scalar, codec, or fixed-shape tensor field: references, sequences, stored
+properties, `Unique` and `KeepStored` are rejected, `Skip` omits a column,
+`Indexed` indexes it, and of the element's own `StorageInfo` only
+`identity_name` matters (for content identity). On MongoDB the elements are
+an embedded array of subdocuments. The search DSL chains through it
+(`v.sites.symbol == "Si"`) with the same one-object-one-element rule, but the
+field itself cannot be compared, sorted on or projected. `Indexed`, `Unique`
+and `KeepStored` on the field itself are rejected, as is an `Inline` field
+inside an inline element. Any change to the element class, even adding a
+nullable field, changes the parent's schema fingerprint, so the store must be
+rebuilt. A `dedup="by_value"` parent compares its own columns only, as for
+every child field, so two records that differ only in their inline rows
+collapse onto the first.
+
+The built-in records use `Inline()` wherever the element allows it: the run
+and `product_of` edges (`RunEdge`), reference authors and editors, import
+reports, dataset distributions, composition amounts, species constituents,
+prototype occupations, protonet bonds and trajectory observable summaries.
+Elements that hold sequences or references themselves (a structure's species,
+assemblies, Wyckoff sites and occupations, bonds, a trajectory's reference
+frames) keep the link layout, and a species row is still shared between
+structures while carrying its constituents inline.
+
+A `str` or `bytes` field (optionally `| None`) whose values can be large, such
+as a whole source file, is declared `Annotated[str, Large()]`. It is stored in
+a child table `<parent>_<field>` of `bytes` rows: the value (UTF-8 for `str`)
+is compressed with zlib level 1 and split into ordered chunks of at most
+64 KiB, so no stored row grows with the value, and a fetch decompresses it
+back exactly. A non-`None` value, even `""`, has at least one chunk. The
+marker is layout only: content identity is the same with or without it, but
+adding or removing it changes the schema fingerprint, so the store must be
+rebuilt. A `Large` field cannot be filtered, sorted on, projected in
+`results()`, or used in a stored-property query, and it is not served over
+OPTIMADE; fetch the record to read it. A fetched record reads the field's
+chunks one record at a time, only when the field is accessed. `Indexed`,
+`Unique`, `KeepStored`, `Shape`, `Inline`, `IdentitySkip` and
+`IdentitySkipWhenNone` are rejected on it, as is a `Large` field on a
+`dedup="by_value"` class. On MongoDB the field is not chunked: it is one
+compressed `binData` value in the record's document (absent when `None`), so
+the whole document, compressed field included, must stay under MongoDB's
+16 MB BSON limit; a save that would exceed it raises `RecordTooLargeError`
+before the record is inserted. A MongoDB fetch reads and decompresses the
+value with the rest of the document, on every fetch, whether or not the field
+is accessed.
 
 For the distinction between exact storage and approximate SQL comparisons, see
 [Exact rationals, approximate comparisons](db-querying.md#exact-rationals-approximate-comparisons).
@@ -133,9 +193,25 @@ A source object with an exact `__httk_storage_record__` can be saved directly;
 Nested record fields are projected recursively. A projected source must expose
 any derived `stored_property` declared by its target record because storage
 does not construct an intermediate record merely to evaluate that property.
-Record validation runs at this storage boundary through `__httk_validate__`.
+Stores trust what they are given: no save runs a record's
+`__httk_validate__` classmethod unless asked to. Open the store with
+`validate_records=True` to run it for every record instance a write encodes
+(top-level and nested), or pass `validate=True` (or `validate=False` to
+override a validating store) to `save()`, `replace()` or `bulk_ingest()`. To
+check records without a store, for example in parallel workers, call
+`httk.core.storage.validate_storage_record(record)`. The setting is not
+stamped, so it never affects reopening.
 Optional child fields use presence columns, so `None` remains distinct from an
 empty child value.
+
+Fields marked `IdentitySkip` are metadata outside content identity. When a save
+deduplicates onto an existing row, its metadata must agree with the stored row,
+or the save raises `EntryMetadataConflictError`. A field also marked
+`KeepStored` is never compared: the first non-null value wins, so a stored
+value is kept and a stored `None` is filled in place from a later save of the
+same content (the fill creates no revision). `FileRecord` marks its location
+and file attributes this way, which is how a lost file's `url` comes back (see
+[Lost files and `relocate_file`](db-recovery.md#lost-files-and-relocate_file)).
 
 A store that declares entry families refuses, with `ValueError` and before any
 table is created, a top-level save in two cases: the object's entry type names

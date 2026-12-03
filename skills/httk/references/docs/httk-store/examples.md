@@ -124,6 +124,15 @@ fields, which map onto the set semantics described in the *searching* example.
 `NOT` negates, with the same set reading: `NOT _httk_custom_symbols HAS "O"` selects
 the records where *no* symbol is O.
 
+A constant of the wrong type for its property (`_httk_custom_name > 3`, or a
+single value compared with a list) raises `FilterTranslationError` with
+category `"type-mismatch"`; a constant of the right token type that is no valid
+value, such as a string that is not an RFC 3339 timestamp for a timestamp
+property, has category `"invalid-value"`. Correlated "zip" filters
+(`a:b HAS "x":"y"`) and `HAS` with a comparison operator are `"not-implemented"`
+here: zip filters are answered only by served stored properties whose
+projection implements them (`zip_query`).
+
 Rational fields (`Fraction` and friends) are stored exactly but compared on
 their float companion columns, so a numeric filter on one is
 documented-approximate.
@@ -142,10 +151,9 @@ knowing:
   includes rows with no related publication at all.
 - A related filter matching nothing yields an empty result, not an error.
 
-Relationship *ids* are filterable as `refs.id HAS "refs-<sid>"`, using the same
-`"<entry type>-<sid>"` ids `StoreEntryProvider` mints by default. `refs.id HAS
-ALL "a" "b"` now requires *every* listed id (a collapse-to-`HAS ANY` bug in this
-reference/child id handler was fixed this series). Nesting deeper than one level
+Relationship *ids* are filterable as `refs.id HAS "<id>"`, where `<id>` is the
+related record's own public `id` (here `"publications-1"`). `refs.id HAS ALL
+"a" "b"` requires *every* listed id. Nesting deeper than one level
 (`refs.other._httk_custom_x`) raises `FilterTranslationError` with category
 `"not-implemented"`.
 
@@ -157,7 +165,7 @@ and *httk-serve*'s *how it works* guide).
 
 ```{literalinclude} ../../examples/optimade_filters.py
 :language: python
-:lines: 76-
+:lines: 84-
 ```
 
 <!-- examples/searching.md -->

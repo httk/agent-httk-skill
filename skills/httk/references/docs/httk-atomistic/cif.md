@@ -117,6 +117,55 @@ against the geometry, and is written when the network has them. All are describe
 {doc}`details/cif`, sections "Bond loops", "Torsion loops" and "Bond networks, shapes and
 sources in CIF".
 
+## Lossless CIF blocks
+
+`load()` keeps only what the structure model has a channel for. To keep everything a data
+block says (every item and loop, comments, numbers with their spelling and uncertainty), read
+it as a {py:class}`~httk.atomistic.CIFStructure`: `CIFStructure.from_cif(path)` for a file with
+one block, `read_cif_structures(path)` for one per block. A block converts like any structure
+source and saves back losslessly:
+
+```python
+import httk.core
+from httk.atomistic import ASUStructureView, CIFStructure, read_cif_structures
+
+block = CIFStructure.from_cif("example.cif")       # exactly one data block, as written
+print(block.value("_cell_length_a"))               # DecimalScalar('5.6402(3)')
+structure = ASUStructureView(block).resolve()      # what httk.core.load("example.cif") gives
+httk.core.save(read_cif_structures("several.cif"), "copy.cif")  # every block, equivalently
+```
+
+`store.save(block)` stores it as a {py:class}`~httk.atomistic.CIFStructureRecord`, whose
+items are searchable rows. The content rule, conversion, storage and serving are in
+{doc}`details/cif`, section "Lossless reading and `CIFStructure`".
+
+## Bibliographic references
+
+`cif_references(block)` returns the references a CIF data block states as
+{py:class}`httk.core.ReferenceRecord` objects: first the publication the block describes
+(`_publ_section_title`, `_publ_author_name` and the `_journal_*` items), then one reference per
+row of the `_citation_*` category, with its authors and editors (single `_citation_*` items
+complete the only, or the `primary`, looped row, as in ICSD files). It takes a lossless block such
+as a `CIFStructure`. Text is kept as written, except that CIF 1.1 special-character codes
+(`\'e` → é, `\a` → α, `\/o` → ø, …) are decoded and layout whitespace is collapsed. A reference
+that would be empty is not returned; an INFO note on the report channel lists its data instead:
+
+```python
+from httk.atomistic import CIFStructure, cif_references
+from httk.core.report import collect_reports
+
+with collect_reports("info") as reports:
+    references = cif_references(CIFStructure.from_cif("example.cif"))
+for reference in references:
+    print(reference.title, reference.journal, reference.year, reference.doi)
+    print([person.lastname or person.name for person in reference.authors or ()])
+for record in reports.records:  # references that could not be represented, with their data
+    print(record.getMessage())
+```
+
+The field mapping and the exact text rules are in {doc}`details/cif`, section "Bibliographic
+references".
+
 ## Lower-level API
 
 The runnable {doc}`/examples/parse_cif` walks the lower-level `read_cif`,

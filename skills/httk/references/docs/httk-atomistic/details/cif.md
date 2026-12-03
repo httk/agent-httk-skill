@@ -160,9 +160,18 @@ The normalized operation set is compared exactly with the tabulated space-group 
 A declared Hall symbol, International Tables number, or recognized Hermann–Mauguin symbol is
 a claim checked against those operations; it does not override them silently.
 
+A Hall symbol may carry Hall's change-of-basis suffix, either an `x,y,z` operator
+(`P 2yb (z,x,y)`) or an origin shift in twelfths (`P 61 2 (0 0 5)`). As in sgtbx, the suffix
+`V` maps the base symbol's coordinates to the actual ones, so the declared operations are the
+base setting's operations `V W V⁻¹`, which must equal a tabulated setting's; that setting is
+the one declared. Only unimodular integer suffixes (the cell is unchanged) are supported. A
+suffix that is malformed, changes the cell, or leads to no tabulated setting is treated like an
+unknown Hall symbol, in line with the no-normalizer-search limit below.
+
 In strict mode, httk does not invent operations when the loop is absent. With `repair=True`,
 a valid Hall symbol is the one safe exception: it uniquely identifies the axes, origin, and
-setting, so httk generates that setting's tabulated operations and warns. An IT number or
+setting, so httk generates that setting's tabulated operations (including a setting named
+through a supported change-of-basis suffix) and warns. An IT number or
 Hermann–Mauguin symbol alone is not used for this repair because it can leave several settings
 or origins possible. Likewise, if an operation set matches no tabulated setting, httk does not
 search the infinitely many possible affine normalizer transforms. The caller must correct the
@@ -319,8 +328,8 @@ a load.
 from httk.core import load
 from httk.atomistic import ProtonetstructureView, canonical_protonetstructure
 
-structure = load("example.cif")
-print(structure.bonds)
+structure = load("example.cif")  # a block with a _geom_bond_ loop
+print(structure.bonds)            # None without a bond loop; the protonet calls below then raise
 print(canonical_protonetstructure(structure).label)
 print(ProtonetstructureView(structure).label)
 ```
@@ -542,9 +551,19 @@ Callers who need the strict "exact or nothing" guarantee pass `approximate=False
 (`save(structure, path, format="cif", approximate=False)`), which refuses a non-representable cell
 instead of rounding it.
 
-The current writer is an ordinary structural CIF writer, not a magnetic-CIF serializer. It
-does not provide a magnetic-moment round-trip guarantee; do not use an ordinary `.cif` save
-as archival output for native mCIF moments.
+The ordinary `.cif` writer is a structural CIF writer: it does not write magnetic moments. A
+`SymopsStructure` saved to a `.mcif` path goes through the mCIF writer instead, which writes the
+same structural channels for the listed sites (as P1 atom rows with unique labels), the magnetic
+operation loop `_space_group_symop_magn_operation.xyz` with each operation's time reversal, the
+BNS number and label, and the moments as `_atom_site_moment.crystalaxis_x/y/z` rows in the
+crystal-axis frame whatever frame they were read in. Moment components are physical values
+and are written as decimals of twelve significant digits, so crystal-axis components with at
+most twelve significant digits read back unchanged and a Cartesian moment projected onto an
+oblique cell reads back within that rounding; the refinement metadata (componentwise decimal steps, ESDs and
+`symmform` strings) is not written. Only a `SymopsStructure` is written as mCIF (a unit cell or a `ModulatedStructure`
+raises `TypeError`), and a listed site that would need several atom rows (partial occupancy, a
+mixed species) cannot carry its moment and raises `ValueError`. `exact_companions=` and
+`approximate=` work as for CIF.
 
 ## Lossless reading and `CIFStructure`
 
@@ -637,13 +656,47 @@ same header and dialect, and a block other than the last cannot end with an own-
 
 {py:class}`~httk.atomistic.CIFStructureRecord` (registered as `atomistic-cif-structure`, entry
 family `structures`) stores a `CIFStructure`: its block name, dialect, a `canonical_form`
-version, and the header, leading comments and items as one canonical JSON text. Equal blocks
-have equal content ids: files that are equivalent under the content rule above give the same
-id, and any difference that rule counts as content gives a different one. The stored text
-cannot be queried by
-data name. Each block of a file is an independent entry: keep the order and ids of a file's
+version, the header and leading comments, and the block's content as rows:
+
+- `items`: one {py:class}`~httk.atomistic.storage.CIFItemRow` per top-level item in document
+  order, with its `kind` (`"item"`, `"loop"`, `"comment"` or `"save"`), the data `name`, the
+  `value_kind` (`"string"`, `"text"`, `"number"`, `"gap"`, `"list"` or `"table"`) and the exact
+  `value` token as written (`"1.50(3)"`, not a float). A loop row holds its data names, a save
+  frame is one row, and placed comments are kept with their item.
+- `loop_rows`: one {py:class}`~httk.atomistic.storage.CIFLoopRow` per row of each non-diverted
+  loop, holding the row's values as JSON.
+- `payload`: bulky content in one compressed `Large()` field. An item value or save frame
+  whose JSON exceeds 32 KiB (an embedded `_shelx_hkl_file`, for example) and a loop with more
+  than 4,096 rows, a row over 32 KiB or rows over 1 MiB in total (reflection and powder-profile
+  loops) move here, so every stored item `value` and loop row is at most 32 KiB. Comments, loop
+  data names, the header and the leading comments are not bounded.
+
+Item rows are searchable. Use one element variable so that both conditions hold on the same
+item:
+
+```python
+search = store.searcher()
+v = search.variable(CIFStructureRecord)
+it = v.items
+search.add((it.name == "_journal_year") & (it.value == "2001"))
+blocks = [row.v for row in search.results(v=v)]
+```
+
+Writing `(v.items.name == "_journal_year") & (v.items.value == "2001")` instead matches blocks
+where any item has the name and any, possibly other, item has the value. Data names are matched
+as written (case-sensitive) and there is no index on them, so a query scans the item rows. Loop
+values are one JSON string per row, not searchable by column, and the payload is not searchable;
+fetch the record to read them.
+
+Equal blocks have equal records and content ids: files that are equivalent under the content
+rule above give the same id, and any difference that rule counts as content gives a different
+one. A CIF written from a record is equal to the original under that rule (tokens, item and
+loop order, comments), but not in whitespace or line layout. A block is ~100 item rows and a
+few hundred loop rows, so saving, hashing and fetching a CIF record costs more than a
+single-text record would.
+Each block of a file is an independent entry: keep the order and ids of a file's
 blocks yourself, and identical blocks deduplicate. MongoDB's 16 MB document limit bounds one
-block.
+block, rows and compressed payload together.
 
 `store.save(cs)` stores a block. `httk.core.coerce(record, CIFStructure)` turns a fetched record
 back into the block; the record also converts like any structure source, so
@@ -703,6 +756,61 @@ repository fixtures and the sampled COD and MAGNDATA files no loaded structure c
   closing `;` was read as a value. It now ends the loop, also in a loop that structure reading
   skips, so a structural item there (such as `_cell_length_a`) is kept.
 
+## Bibliographic references
+
+{py:func}`~httk.atomistic.cif_references` reads the references a lossless block (a
+`CIFBlock` or `CIFStructure`) states and returns them as {py:class}`httk.core.ReferenceRecord`
+objects, in order: the publication the block describes first, then one reference per row of the
+`citation` category (looped, or the single-row form without `loop_`). When a block has both,
+the single `_citation_*` items complete one loop row instead of forming a row of their own, as in
+ICSD files (a single `_citation_title` beside the looped journal data): the only row of the
+citation loops, else the only row whose `_citation_id` is `primary` (in any case). If no row is
+singled out, or that row's loop also has a column for one of the single items, they stay a
+separate row. Exact duplicates are returned once; references are not merged by DOI, and the
+citation id is not stored, so it never makes otherwise identical references differ.
+
+| Reference field | Publication | Citation row |
+| --- | --- | --- |
+| `title` | `_publ_section_title` | `_citation_title` |
+| `authors` | `_publ_author_name` | `_citation_author_name` of the `_citation_author_citation_id` rows naming its `_citation_id` |
+| `editors` | | `_citation_editor_name`, matched the same way |
+| `journal` | `_journal_name_full`, else `_journal_name_abbrev` | `_citation_journal_full`, else `_citation_journal_abbrev` |
+| `volume` | `_journal_volume` | `_citation_journal_volume` |
+| `number` | `_journal_issue` | `_citation_journal_issue` |
+| `year` | `_journal_year` | `_citation_year` |
+| `pages` | `_journal_page_first`-`_journal_page_last`, or the one given | `_citation_page_first`-`_citation_page_last`, or the one given |
+| `doi` | `_journal_paper_doi` | `_citation_DOI` |
+| `booktitle` | | `_citation_book_title` |
+| `publisher` | | `_citation_book_publisher`, else `_citation_publisher` |
+| `address` | | `_citation_book_publisher_city` |
+| `note` | | `_citation_special_details` |
+
+`bib_type` is `"article"` when a journal name is present. Other items (CODEN, ISSN, ASTM and CSD
+codes, languages, abstracts, ordinals) have no field and are dropped; authors and editors keep
+their loop order. Authors or editors whose citation id has no citation row form a reference of
+their own; so do authors and editors without a citation id when more than one citation row has
+none (with exactly one, they belong to it).
+
+**Text.** Values are kept as written, with two exceptions. CIF 1.1 special-character codes are
+an encoding and are decoded to Unicode (NFC): the accents `\'` (acute), `` \` `` (grave), `\^`,
+`\"`, `\~`, `\,` (cedilla), `\;` (ogonek), `\>` (double acute), `\=` (macron), `\.` (overdot),
+`\<` (caron) and `\(` (breve) before an unaccented base letter (one without a combining mark in
+its decomposed form, and not followed by one), so `x\^2` and `caf\'é` stay as written; the
+letters `\%a` å, `\/o` ø, `\/l` ł, `\/d` đ (with their capitals), `\?i` ı and `\&s` ß; the Greek
+letters `\a` α … `\w` ω and their capitals; and `\%` not before a letter as the degree sign °.
+DOIs are not decoded. Sub- and superscripts (`~2~`, `^3^`), the other markup (`--`, `+-`,
+`\\db`, …) and undefined sequences such as `\%u` stay as written. Layout whitespace is
+normalized: leading and trailing whitespace is removed and every run of whitespace, line breaks
+of text fields included, becomes one space. Nothing else is changed. A person name with exactly
+one comma (`Surname, Given`) also fills `lastname` and `firstname`; a gap or empty name is
+skipped.
+
+**References that cannot be represented.** A reference whose data fits no field (COD's lone
+`_citation_journal_id_ASTM`, for example), or that cannot be built (a repeated item, a CIF2 list
+as a value), is not returned. Instead one note per reference, logged at INFO level with report
+context `"cif"`, lists the item names and values stated for it, so an application that collects
+reports at INFO keeps them without them drowning real warnings. Bad citation data never raises.
+
 ## `httk symmetry info`
 
 The command loads through the general structure-reader registry, so CIF, mCIF, POSCAR, and
@@ -745,6 +853,7 @@ The current sampled COD instances are recorded in the workspace's `DATA/cod_issu
 | `read_cif()` | Parse text into normalized raw blocks and a header |
 | `read_cif(..., lossless=True)` | Parse text into lossless `CIFBlock` objects |
 | `CIFStructure.from_cif()` / `read_cif_structures()` | Read lossless, structure-like blocks |
+| `cif_references()` | Extract the bibliographic references of a lossless block |
 | `read_cif_asus()` | Produce the neutral ordinary-CIF payload |
 | `read_mcif_asus()` | Produce the neutral magnetic-CIF payload |
 | `asu_structure_from_cif()` | Convert one neutral ordinary block into an `ASUStructure` |

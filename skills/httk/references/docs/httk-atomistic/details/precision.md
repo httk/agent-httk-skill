@@ -107,7 +107,8 @@ precision in Å and must be a finite number greater than zero; an invalid value 
 - **POSCAR/CONTCAR**: the value replaces the digit-derived precision of the cell and
   coordinates; it does not change the values. Relaxed CONTCAR files are written to full
   double precision, whose digits claim ~machine epsilon, so pass a realistic value such as
-  `5e-4`; without one, a recommendation warning is emitted. A negative scale line (a
+  `5e-4`; without one, building the structure emits a recommendation warning (reading
+  the raw payload with `raw=True` does not). A negative scale line (a
   target volume) still needs a cube root, which stays a deterministic rational
   approximation.
 - **CIF and mCIF**: accepted and validated, but without effect. Every number is read as the
@@ -121,7 +122,11 @@ Every structure and trajectory reader builds its values from the numbers exactly
 file writes them: `3.567` is `3567/1000`, and a full-precision CONTCAR token keeps all its
 digits. The precision is still derived from the written digits (or set with `precision=`);
 it never changes the values. JSON numbers in trajectory JSONL are floats, and each embeds
-as its shortest decimal (`0.1` is `1/10`).
+as its shortest decimal (`0.1` is `1/10`). An exact value is bounded: a written number
+whose digit count plus exponent magnitude exceeds 4300 (Python's integer-string limit) is
+refused promptly rather than expanded: a reader or a symmetry-operation string raises
+`ValueError`, and an `elements_ratios` or `species.concentration` literal in a stored-structure
+filter is an invalid-value filter error.
 
 Recovering an exact rational the file only approximates, such as `1/3` from
 `0.3333333333333333`, is an explicit step (`UnitcellStructure.rationalized()`), never part

@@ -299,6 +299,7 @@ Without `format`, the table describes an executable runner.
 | `command` | absent | Argument vector the manager runs instead of the entry; excludes `entry`. |
 | `initial_step` | `"start"` when present; otherwise sole step | First scaffolded step. |
 | `steps` | required | Nonempty runner step list. |
+| `seal_succeeded` | absent | Boolean recorded in each job's `job.json`: whether a succeeded job is sealed. Absent defers to the workspace setting `seal.succeeded`; spawned children inherit their parent's value. |
 
 `initial_step` is required when `steps` has several names and no `start`.
 Every job can commit data with transactions, and its workdir is always the
@@ -364,6 +365,7 @@ package it reports the manifest alone.
 | `taskset` | forbidden | forbidden | label, default `"default"` | v1 claim pool. |
 | `attempts` | forbidden | forbidden | integer, default `10` | v1 retry budget. |
 | `entry`, `steps`, `initial_step` | forbidden | forbidden | forbidden | Built-in realization steps. |
+| `seal_succeeded` | optional boolean | optional boolean | optional boolean | As in the executable form. |
 
 `port` defaults to the manifest name. For a document format, each effective
 input and output port must exist in the document and occur only once. Jobflow
@@ -389,6 +391,44 @@ needs a value. The check runs before any instantiate hook, so a missing input
 is refused without running package code, and hooks need not null-check
 required inputs. It does not apply to `format` workflows, which satisfy their
 own inputs.
+
+A file given for an input with a `destination` is copied there byte for byte,
+except for a `structures` input when the registered readers know both its
+format and the destination's (a `POSCAR*`, `CONTCAR*`, `*.vasp` or `*.poscar`
+name is a POSCAR) and they differ. A different compression only
+(`POSCAR.gz` into `POSCAR`) is decompressed and recompressed, keeping the bytes
+exactly. A different format is converted: `job new --input structure=Si.cif`
+into `destination = "POSCAR"` loads the structure and writes the POSCAR, as
+`--input-from` does. A structure the destination format cannot hold (a CIF
+holding several structures, charges, partial occupancy, site moments outside
+mCIF, a trajectory) is refused rather than copied. `staged_files` records the
+written file, not the given one.
+
+The given file itself (with `--input` or `--input-from`), converted or
+copied, is recorded in that file's `staged_files` entry as `original`: its
+base name, size and SHA-256 as read (the compressed bytes of a compressed
+file; for a symbolic link, the file it points to). Its path is recorded only
+when the job is created with `job new --source-root DIR` (`source_root=` of
+`httk.workflow.new_job`/`new_jobs`), relative to DIR, and every structure
+file given must then lie under DIR, or the job is refused; *httk* never
+records an absolute path of the machine that creates the job, but a wide
+root such as `/` records most of it. A file that changes while it is staged
+refuses the job.
+
+`collect --into` stores the original as a `files` entry without a URL (its
+bytes are not held) and an import record (`UnitcellStructureImportRecord`,
+entry type `imports`) linking it to the main structure entry read from the
+input, with `source_uri` the recorded relative path, or the file name
+without one, and `importer` `httk-workflow <version>`. Files are identified
+by content, so a verbatim copy is the staged file's own entry, and the given
+name survives only in `source_uri`. No import is stored for an input that is
+recorded as its file only (compressed, larger than 64 MiB, not loadable, or
+mutated or deleted during the job), nor under a record selection
+(`collect --records`) whose structure record the import cannot embed. The
+importer version is part of the import's identity, so collecting a job again
+after upgrading *httk-workflow* adds a new import record. A store created
+before it held an import needs `--upgrade` once to add the `imports` family
+(and the `files` family, when it has none).
 
 ```toml
 [workflow.inputs.structure]
@@ -1068,7 +1108,21 @@ is deleted with `httk job delete` and created again).
 `job new DIR --install` reinstalls when the sources
 of `DIR` have changed since the installation (compared by the installed
 digest's rules, ignoring `.git` and declared build artifacts), so an
-edited package directory is picked up by the next job. To iterate on a runner
+edited package directory is picked up by the next job.
+
+An installation made by an older httk, whose tree digest framed files
+differently, no longer matches its recorded digest: running its hooks or
+collecting its jobs is refused with that reason, and `httk workflow install
+SOURCE` reinstalls it. Jobs launched before the upgrade pinned the old digest,
+so after the reinstall they cannot be collected: restart them (`httk job
+restart JOB`) or delete them and create them again; the same holds for the
+runner copy of an unlocked job. An installation copied from another workspace
+whose record an older httk wrote is refused until that workspace reinstalls it
+and sends it again. The ad hoc id of a document directory embeds its tree
+digest (without `.git`), so reinstalling one creates a second installation
+beside the old id; remove the old one with `httk workflow uninstall ID`.
+
+To iterate on a runner
 for one job only, without reinstalling, unlock the job: it gets its own copy of
 the installed `package/` at `workflow/` in the job directory to edit and rerun (see
 {doc}`/restarting_jobs`). `httk workflow list --workspace WS` and

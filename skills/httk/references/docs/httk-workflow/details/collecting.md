@@ -32,11 +32,12 @@ When an output role is a single file-valued result, its run edge points to a
 standard `files` entry (`type = "files"`). File lists remain values within
 their role record.
 
-A `files` entry is identified by its content: its media type
-(`application/octet-stream` unless known), its `format` (the *httk₂* reader
-tag, such as `vasp-poscar`, when one is set) and the SHA-256 digest of its
-bytes. The same bytes at many locations are one entry, which keeps the URL,
-name and size it was first stored with. A `FileRecord` therefore needs a
+A `files` entry is identified by its content: its `format` (the *httk₂*
+reader tag, such as `vasp-poscar`, when one is set) and the SHA-256 digest of
+its bytes. The same bytes at many locations are one entry, which keeps the
+URL, name, size and media type it was first stored with; a value stored as
+unset (unknown, as collection leaves it) is filled by a later save of the same
+content. A `FileRecord` therefore needs a
 `sha256` of 64 lowercase hex digits: a hook building one (or returning a
 `{"entry": {"type": "files", ...}}` response) must compute it, for example
 with `httk.core.digests.sha256_file`. The framework computes it, and sets
@@ -50,8 +51,8 @@ the root directory's name. A hook that builds a `FileRecord` with the bare
 workspace-relative path is prefixed the same way. Only a normalized relative
 path is prefixed; one with an empty, `.` or `..` segment, or one that already
 starts with the prefix, is left as it is with a warning naming the job and the
-role. The URL is metadata, not part of a file entry's identity (its media
-type, `format` and SHA-256), so the same workspace collected under another
+role. The URL is metadata, not part of a file entry's identity (its
+`format` and SHA-256), so the same workspace collected under another
 registered name yields the same file entries, and a store keeps the first
 non-null URL it was given. Where the files are served from is a serving-time choice instead:
 `httk serve optimade serve STORE --data-path DIR` (or `NAME=DIR`) serves the
@@ -187,6 +188,15 @@ can read:
   name it, leaving the earlier entries in place; rebuild such stores (collect
   into a new file) instead. The run's input edge, and any product link drawn
   from that role, names the alternative as `<main id>~file_<hex>`.
+  When `job.json` records the file the input was given as (`original`, see
+  {doc}`workflow_packages`), the store also gets that file as a `files` entry
+  without a URL (for a verbatim copy, the staged file's own entry, since files
+  are identified by content) and a `UnitcellStructureImportRecord` (`imports`)
+  whose `structure` is the main entry, `source_file` that file, and
+  `source_uri` its path relative to the job's source root, or its name. A
+  record selection whose structure record the import cannot embed stores no
+  import, and collecting again after upgrading *httk-workflow* adds a new
+  import record, whose identity includes the importer version.
 - A `structures` input that is compressed, larger than 64 MiB or not loadable
   as a structure is recorded as its `files` entry only, with a warning naming
   the reason.
@@ -590,6 +600,14 @@ unlocked job is degraded this way unless collected with `--force` (see
 whose entries cannot be stored keeps a `"storage_error"` and fails the exit
 code.
 
+### Validating records
+
+The store trusts what it is given: record classes' own checks
+(`__httk_validate__`) do not run on `--into`. `--validate` opts in, so every
+record a job stores is checked first and a refused record fails that job with
+a `"storage_error"`. It applies with `--into`, including `--postprocess`
+collection.
+
 ### Run-only jobs and child runs
 
 A `run_only` job stores its run by default, so an orchestrating parent and
@@ -719,8 +737,10 @@ serve it as `relationships.references`; staged inputs do not cite. The stored
 ids appear as `"stored": {"references": [...]}`. References are deduplicated
 by content, so jobs of one package share one entry, and re-collecting adds no
 duplicate links. Links are never retracted: to drop a reference removed from
-the manifest, rebuild the store. An output whose record type declares no
-`references` weak link (a third-party record) is stored uncited, with a warning
+the manifest, rebuild the store. Every entry record (a record with both `id`
+and `immutable_id`) has the standard `references` weak link of
+`httk.core.standard_links`, whether or not it declares one. An output whose
+record type has no `references` link at all is stored uncited, with a warning
 and its role listed in `"stored": {"references_uncited": [...]}`. Collecting
 a package with references into a store built without them refuses with an
 additive-layout message; rerun with `--upgrade` to add the `references` family.

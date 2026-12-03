@@ -1,9 +1,7 @@
 # Declarative entry records
 
 Applications can define served data with frozen dataclasses, without repeating
-identifier fields, plugin registrations, or direct field projections. These
-helpers are available on the current development branch; they require a release
-containing this API when installing from PyPI.
+identifier fields, plugin registrations, or direct field projections.
 
 ```python
 from typing import Annotated
@@ -51,6 +49,12 @@ Python class name or module. Physical storage names are derived deterministicall
 from that identity. A directly declared `StorageInfo` can supply indexes or an
 explicit physical name. Every concrete subclass needs its own decorator and
 identity; generated property mappings are specific to that class.
+
+A record class may define a `__httk_validate__(cls, record)` classmethod that
+raises to reject an invalid instance. Stores trust what they are given and call
+it only when asked to (a store setting or a per-call argument);
+{func}`httk.core.storage.validate_storage_record` runs it directly, for example
+in parallel workers before handing records to a store.
 
 Only fields marked with `Property` or `PropertyDefinition` are published as
 attributes. In the example, `energy` becomes `_httk_custom_energy` and `natoms`
@@ -111,11 +115,33 @@ When their target is a served family, *httk-store* and *httk-serve* expose them 
 OPTIMADE relationships. The storage reference pins the nested record; it is not
 a mutable weak link.
 
+Entry records also receive the standard weak links `references`, `notes`, `tags`
+and `external` automatically when stored with *httk-store*; their target records
+are `ReferenceRecord` and the curation records `Note`, `Tag` and
+`ExternalDatabaseEntry` in ``httk.core.curation``.
+
+An importer records what happened while importing one thing into a store as an
+`ImportRecord` (entry type `imports`, in ``httk.core.import_records``): the
+`source_uri`, the `importer` with its version, the `status` (`"imported"`,
+`"failed"` or `"excluded"`), the `error` of a failed or excluded import, and every
+warning, notice and exception as an ordered tuple of `ImportReport`s, which
+`ImportReport.from_log_record` builds from the records collected by
+`httk.core.report.collect_reports`. Source, importer, outcome and reports form the
+content identity, so a new importer version gives a new record. The base record
+holds failures and exclusions only; a successful import is recorded by a typed
+subclass, defined in another module, that adds one record-valued field holding
+the imported entry.
+
 The decorator does not register global plugins. With *httk-store*, pass
 `records=[Measurement]` when creating **and reopening** the store. Keep the record
 definition in an importable module shared by your importer and server. The store
 checks the supplied classes against its persisted layout; it does not import
 Python classes or execute code named by the database.
+
+The full guide, {doc}`details/entry_records`, covers the storage field markers
+(`IdentitySkip`, `IdentitySkipWhenNone`, `KeepStored`, `Inline`, `Large` and the
+others), validation, and the built-in core records: runs, files, references,
+result records, curation records and import records.
 
 See the [three-file serving walkthrough](https://docs.httk.org/dev/develop/serving-data.html)
 for CIF structures, JSON results, SQLite storage, and a separate serving script.

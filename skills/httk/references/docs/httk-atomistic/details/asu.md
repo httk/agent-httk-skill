@@ -557,7 +557,7 @@ from httk.atomistic import WyckoffSite, ASUStructure, SettingTransform, Spacegro
 from httk.core import FracVector
 
 # A tabulated setting is stored directly.
-tabulated = Spacegroup.for_setting("15:c1")
+tabulated = Spacegroup.from_setting("15:c1")
 
 # A setting in no table: state the transform yourself.
 shifted = SettingTransform(FracVector.eye((3, 3)), ["1/8", "1/8", "1/8"])
@@ -791,9 +791,9 @@ symmetry-operation grammar does not allow; they are served as they are, in the g
 `_httk_bonds`.
 
 The symbols and Wyckoff letters describe **the setting the structure is written in**, as
-OPTIMADE requires. Setting `224:1` therefore stores and serves its own letter `i`, not the
-standard setting's corresponding `j`; rhombohedral settings likewise retain their local
-multiplicities.
+OPTIMADE requires. The letters are mapped from the standard setting through the setting
+transform rather than assumed equal. In the vendored tables every setting keeps the standard
+letters, but rhombohedral settings retain their local multiplicities.
 
 For what OPTIMADE does not standardise — which setting, and the change of basis to it —
 httk serves six provider-specific properties whose definitions are taken verbatim from
@@ -890,11 +890,19 @@ other statements are kept, and `torsions_source` is dropped when no statement is
 
 ## The symmetry tables
 
-The Wyckoff positions, symmetry operations, and setting transforms come from two
-CC BY 4.0 datasets vendored in `httk.atomistic.data`: 527 space-group settings
-(230 of them standard settings) and the change of basis from each to its
-standard setting. They are read lazily — nothing is loaded until symmetry is
-actually used. See the package's `README.md` for provenance and attribution.
+The Wyckoff positions, symmetry operations, setting transforms, subgroup relations and
+normalizers come from six CC BY 4.0 datasets of the symmetry data-generators, version
+0.2.0, vendored byte for byte in `httk.atomistic.data`: among them 527 space-group
+settings (230 of them standard settings) and the change of basis from each to its standard
+setting. They are read lazily — nothing is loaded until symmetry is actually used. See the
+package's `README.md` for provenance and attribution.
+
+A Wyckoff position's representative is the orbit branch that meets the asymmetric unit, and
+a stored bond's operation and a protonet code are counted from it. Version 0.2.0 moved that
+representative for 300 special positions, so an asymmetric unit or fundamental-domain
+record stored under the earlier symmetry data is not safe to read: rebuild such a database
+from its sources (for CIF imports, re-derive from the lossless CIF records). Bonding-net
+labels changed with it (net version 13; see {doc}`../prototypes`).
 
 ## See also
 

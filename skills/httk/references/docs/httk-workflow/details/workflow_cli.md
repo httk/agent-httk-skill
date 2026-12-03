@@ -29,13 +29,14 @@ overrides a safety check instead.
 ```text
 httk workspace          show | set | unset | init | register | list | default | move | forget | delete | status | owners (managers) | attest-dead | check | repair | gc | seal | unseal | verify
 httk job new            SOURCE | --command TEMPLATE [--campaign [--partition NAME] [--campaign-index N]] [job options]
-httk job                new | submit | cancel | pause | resume | restart | set | delete | seal | unseal | detach | unlock | eject | adopt | list | show | log | why | precheck | debug | verify | move
+httk job                new | submit | cancel | pause | resume | restart | set | delete | recover | seal | unseal | detach | unlock | eject | adopt | list | show | log | why | precheck | debug | verify | move
 httk push               [SRC] DST [--job JOB] [--state STATE] [--step STEP] [--placement P] [--no-keep] [--no-workflows] [--json]
 httk pull               SRC [DST] [--job JOB] [--state STATE] [--step STEP] [--placement P] [--no-workflows] [--json]
 httk collect            [PATH] [--workspace WORKSPACE] [--into PATH] [--dry-run] …   (--campaign [--partition NAME]…: the campaign's partitions)
 httk workflow list      [--workspace WORKSPACE] [--available] [--json]
 httk workflow show      TARGET… [--workspace WORKSPACE] [--json]
 httk workflow install   SOURCE… [--workspace WORKSPACE] [--no-calls] [--no-build] [--json]
+httk workflow upgrade   [SELECTOR…] [--workspace WORKSPACE] [--no-calls] [--no-build] [--json]
 httk workflow uninstall SELECTOR… [--workspace WORKSPACE] [--check] [--json]
 httk workflow build     [--workspace WORKSPACE] [--list] WORKFLOW…
 httk workflow fetch     URI… [--json]
@@ -51,7 +52,7 @@ httk remote             list | add | set | unset | check | import-v1 | show | re
 httk config             show | set | unset | import-v1
 httk campaign           init | show | set | unset | remove   (job new, collect and run take --campaign)
 httk setup | identity    (core-owned: per-user configuration and named operator identities)
-httk project            init | show | import-v1 | export | check | repair | manifest | verify | seal | unseal   (core-owned)
+httk project            init | show | import-v1 | export | check | repair | manifest | verify | template | seal | unseal   (core-owned)
 ```
 
 ### Configuration conventions
@@ -80,7 +81,7 @@ object: `daemon set WORKSPACE KEY=VALUE... [--add K=V] [--remove K=V]` and
 | Workspace application settings | `workspace show [KEY...]` | `workspace set KEY=VALUE...`, `workspace unset KEY...` | `workspace forget NAME` keeps files; `workspace delete NAME` deletes them after confirmation |
 | Workspace policy | `workspace show policy.KEY` | `workspace set policy.KEY=JSON...`; `workspace unset policy.KEY` restores the default | Required format members cannot be deleted |
 | Workflow preludes | `workspace show prelude.WORKFLOW_ID` | `workspace set prelude.WORKFLOW_ID=TEXT\|@FILE`, `workspace unset prelude.WORKFLOW_ID` | Unset a workflow's prelude |
-| Installed workflows | `workflow list`, `workflow show` | `workflow install` | `workflow uninstall` |
+| Installed workflows | `workflow list`, `workflow show` | `workflow install`, `workflow upgrade` | `workflow uninstall` |
 | Launcher | `launcher show NAME` | `launcher set NAME KEY=VALUE...`, `launcher unset NAME KEY...`; `set --add` / `--remove` for confinement path lists | `launcher remove NAME` |
 | Remote | `remote show NAME` | `remote set NAME KEY=VALUE...`, `remote unset NAME KEY...`, including private credentials | `remote remove NAME` |
 | User configuration | `config show` | `config set KEY=VALUE...`, `config unset KEY...`; `set --add` / `--remove` for `machine_names` | Unset its configurable keys |
@@ -112,7 +113,7 @@ workspace, the far side resolves the plain name in its own registry.
 
 Remote-capable commands (workspace status, settings, `gc`, `check`, `repair`,
 `job list`, `show`, `log`, `why`, `request` and `delete`, `workflow list`,
-`show`, `install`, `uninstall` and `build`, and `run`) go through the adapter. Jobs are created locally, moved with
+`show`, `install`, `upgrade`, `uninstall` and `build`, and `run`) go through the adapter. Jobs are created locally, moved with
 `push` and brought back with `pull` (or `job move` in general).
 
 ## Workspaces
@@ -125,7 +126,7 @@ Remote-capable commands (workspace status, settings, `gc`, `check`, `repair`,
 | `workspace list [--json] [REMOTE:]` | list local or owning-machine workspaces | |
 | `workspace default [--unset] [NAME]` | read or record this project's default name | |
 | `workspace register [PATH...]` | register copied workspaces on this machine under the names their project's `members.json` records | `--name` (one path only), `--json` |
-| `workspace move NAME DEST_DIR` | move a local workspace and update its registry path | `--no-durable` |
+| `workspace move NAME NEW_PATH` | move a workspace on its filesystem and update every local record of its path (registry, project members, a configured daemon's enrollment); refused while its daemon runs, an owner is not proven dead or daemon manager jobs may still run | `--record-only` (the directory is already at NEW_PATH), `--no-durable` |
 | `workspace forget NAME...` | deregister names, leaving workspaces on disk | |
 | `workspace delete NAME...` | destroy workspaces and deregister them, after confirmation | `--yes` skips the confirmation |
 | `workspace status [NAME...]` | job counts by state, the seal, the owners with their liveness, and the held transfers (transfer id, root job, members, destination, age; `transfers` in `--json`; a hold whose manifest cannot be read is named, `transfers_unreadable` in `--json`, without changing the exit status) (remote: over the adapter) | `--json` |
@@ -158,12 +159,44 @@ httk workspace init --name my-workspace runs/my-workspace
 A workspace on a cluster is addressed as `REMOTE:NAME`. Its owning machine
 chooses the path given to `workspace init REMOTE:PATH`.
 
-`workspace move NAME DEST_DIR` is an atomic same-filesystem rename and refuses
-cross-filesystem moves. `workspace move` and `workspace delete` refuse while
-any owner of the workspace is not proven dead: stop its managers first.
-`workspace forget` only removes the name. To move across filesystems, stop
-managers, copy the tree, forget the old name, and re-register it with
-`workspace init --name NAME <newpath>`.
+`workspace move NAME NEW_PATH` renames the workspace directory to `NEW_PATH`,
+which must not exist, in one atomic same-filesystem rename, then updates every
+record of its path on this machine: the registry entry (same name), the
+`members.json` of the project it leaves and of the project it joins, and a
+configured daemon's enrollment (the active runtime snapshot is published again
+naming the new path, and `exchange/daemon.json` is reinstalled; identities,
+launchers and keys are unchanged). It refuses while the workspace daemon runs
+(stop its `httk daemon run` process first), while any other owner of the
+workspace is not proven dead (it lists the owners and the jobs they hold:
+stop its managers first), while daemon manager jobs may still be queued or
+running on the old path (let them end and a daemon observe them), while the
+enclosing project is sealed, and when `NEW_PATH` is registered under another
+name. A daemon manager start answered `uncertain` (sbatch failed after it may
+have accepted the job) never blocks, since nothing reconciles it; the move
+warns of it instead: if Slurm accepted that job, it fails on the old path, so
+look for it with `squeue --name=httk-<handle>` and cancel it with `scancel`. A
+destination project that cannot record the workspace (it is sealed, or the
+name is taken there) leaves the move done and is reported as `not recorded in
+<members.json>`. It prints what it updated and what names the old
+path elsewhere and must be updated by hand: scripts and service units, manager
+jobs a launcher queued in a scheduler before the move (they fail when they
+start; start them again), and a mounted exchange path set on a `mount-daemon`
+remote, which `httk remote set REMOTE exchange=PATH` re-pins. Remotes on other
+machines address the workspace by name and need no change. Requests a client
+signed for the previous daemon configuration are refused as
+`stale_configuration`, as after a `daemon reload`; clients read the new
+configuration digests from `daemon.json`. Records already collected into a store keep
+the path the job had when it was collected.
+
+Across filesystems the rename is refused: copy the directory with a copy that
+keeps modes and ownership (`cp -a`, `rsync -a`; a daemon's private directory must
+stay mode 0700 and owned by its user), remove the original, then run
+`workspace move --record-only NAME NEW_PATH`, which only updates the records;
+the old path must no longer be a workspace. `--record-only` cannot check that
+`NEW_PATH` is the same workspace, since the registry records no workspace id;
+name the right directory. Every step is
+repeatable, so `--record-only` also completes a move that was interrupted after
+the rename. `workspace forget` only removes the name.
 
 ### Sealing a workspace
 
@@ -229,11 +262,12 @@ in `workflows/<slug>--<h16>/` and are selected by id, short name (the most
 recently installed one of that name) or `NAME@REF` (see
 [Short names](workflow_uris.md#short-names)).
 
-### `install`, `uninstall`, `fetch` and `forget`
+### `install`, `upgrade`, `uninstall`, `fetch` and `forget`
 
 | Command | What it does | Notable options |
 | --- | --- | --- |
 | `workflow install SOURCE...` | install into a workspace: a package directory, a git URI, a runner file or workflow document (installed ad hoc), or a workflow name known here; a git URI without `#SUBDIR` whose repository root carries `httk_plugin.toml` installs every workflow that plugin lists; declared calls are installed too (call slot defaults never are: a `notice:` names each one not installed) and a `[workflow.build]` package is built | `--workspace`, `--no-calls`, `--no-build`, `--language`, `--json`, `--adapter-timeout` |
+| `workflow upgrade [SELECTOR...]` | install again the branch, tag or default-branch URI each installation tracks (every tracking installation without a selector; a plugin repository as a whole); an unchanged commit is kept, a new one installed beside the old installation; what tracks nothing is named in one `notice:` | `--workspace`, `--no-calls`, `--no-build`, `--json`, `--adapter-timeout` |
 | `workflow uninstall SELECTOR...` | remove installed workflows by id, short name or `NAME@REF`; a selector several installations share is refused | `--workspace`, `--check` (warn about unfinished jobs using it), `--json` |
 | `workflow fetch URI...` | fetch git workflows into this machine's cache, without a workspace | `--json` |
 | `workflow forget SELECTOR...` | forget fetched git workflows on this machine (a pinned URI removes that commit, an unpinned URI or a short name its whole lineage) | `--json` |
@@ -247,7 +281,9 @@ httk workflow install --workspace kappa:runs ./my-workflow
 The command prints `ID<TAB>NAME` per installed workflow. A git source is
 installed under its canonical URI pinned to the full commit. A `REMOTE:WS`
 workspace gets the source pushed through the remote's adapter (a git source is
-fetched there by its pinned URI). Without `--workspace`, `install`,
+fetched there by its pinned URI). `upgrade` prints `ID<TAB>NAME<TAB>STATUS`
+(`installed` or `unchanged`) and runs on the remote for a `REMOTE:WS`
+workspace. Without `--workspace`, `install`, `upgrade`,
 `uninstall` and `build` use the default workspace like every other command,
 creating the per-user default when it is missing (as `job new` does); when the
 project's recorded default does not resolve, `install` names `workflow fetch`
@@ -300,7 +336,7 @@ manager's platform stays `ready` and unclaimed there.
 
 | Command | What it does | Notable options |
 | --- | --- | --- |
-| `job new SOURCE\|--command TEMPLATE` | scaffold and submit jobs of a workflow | `--workspace`, `--campaign` (with `--partition`, `--campaign-index`), `--install`, `--embed-workflow`, `--call`, `--call-parameter`, `--parameter`, `--environment`, `--language`, `--input`, `--input-move-from-job`, `--input-from`, `--file`, `--files`, `--tag`, `--placement`, `--priority`, `--start-step`, `--duplicate-tag`, `--json` |
+| `job new SOURCE\|--command TEMPLATE` | scaffold and submit jobs of a workflow | `--workspace`, `--campaign` (with `--partition`, `--campaign-index`), `--install`, `--embed-workflow`, `--call`, `--call-parameter`, `--parameter`, `--environment`, `--language`, `--input`, `--input-move-from-job`, `--input-from`, `--source-root`, `--file`, `--files`, `--tag`, `--placement`, `--priority`, `--start-step`, `--duplicate-tag`, `--json` |
 | `job submit SOURCE...` | submit prepared payload directories | `--workspace`, `--move`, `--json` |
 | `job cancel\|pause\|resume\|restart JOB...` | post one `cancel`, `pause`, `continue` or `restart` request per job (remote: signed envelope or typed daemon command) | `--workspace`, `--state`, `--step`, `--placement`, `--operator`, `--reason` (default: the command), `--adapter-timeout`, daemon-only `--request-id`; `pause`: `--wait`, `--timeout`; `resume`: `--tree`; `resume`, `restart`: `--force`, `--keep-budget` |
 | `job set JOB... KEY=VALUE...` | change jobs through requests: `workflow=`, `budget.max_attempts_per_activation=`, `budget.max_total_attempts=`, `budget.max_activations=`, `priority=`, `step=` | as the request verbs; `--force`, `--keep-budget` with `step=` |
@@ -426,7 +462,16 @@ the job moves between states.
 
 ### Inputs, files, and batches
 
-- `--input NAME=PATH` stages one declared input.
+- `--input NAME=PATH` stages one declared input. For a `structures` input
+  with a destination (here and with `--input-from`), `job.json` records the
+  given file (name, size, SHA-256) as the `original` of its `staged_files`
+  entry, and `collect --into` stores it with an import record (see
+  {doc}`workflow_packages`).
+- `--source-root DIR` also records the path of each such structure file,
+  relative to DIR; every one must lie under DIR, or the job is refused.
+  Without it no path is recorded: *httk* never records an absolute path of the
+  machine that creates the job. The path is stored relative to DIR, so a wide
+  root such as `/` records most of it.
 - `--input-move-from-job NAME=PATH` moves (renames, never copies) PATH into
   the declared input NAME's destination. PATH must be a regular file (not a
   symlink) inside the payload of a succeeded job of the same workspace, not
@@ -1423,7 +1468,7 @@ through the workspace daemon's exchange.
 
 | Command | What it does | Notable options |
 | --- | --- | --- |
-| `run` | run managers through the workspace launcher until the workspace is idle, or keep serving with `--keep-running`; `--campaign` starts a manager per campaign partition (see [Campaigns](#campaigns)) | `--workspace`, `--campaign`, `--partition`, `--workers`, `--worker-resource`, `--allocation`, `--count`, `--pool`, `--capability`, `--placement`, `--keep-running`, `--idle-timeout`, `--idle-grace`, `--time-limit`, `--deadline-margin`, `--drain-timeout`, `--join-grace-seconds`, `--gc-interval`, `--inline`, `--launcher`, `--detach`, `--log-level`, `--log-file`, `--json-logs`, `--adapter-timeout` |
+| `run` | run managers through the workspace launcher until the workspace is idle, or keep serving with `--keep-running`; `--campaign` starts a manager per campaign partition (see [Campaigns](#campaigns)) | `--workspace`, `--campaign`, `--partition`, `--workers`, `--worker-resource`, `--allocation`, `--count`, `--pool`, `--capability`, `--placement`, `--keep-running`, `--idle-timeout`, `--idle-grace`, `--time-limit`, `--deadline-margin`, `--drain-timeout`, `--join-grace-seconds`, `--gc-interval`, `--heartbeat-interval` (default 30 s), `--poll-interval` (default 1 s), `--inline`, `--launcher`, `--detach`, `--log-level`, `--log-file`, `--json-logs`, `--adapter-timeout` |
 
 It follows the binding: a local workspace uses its `manager.launch` setting
 (the built-in `process` launcher by default), and a remote workspace invokes the
@@ -1520,7 +1565,7 @@ See {doc}`monitor` for the panes, keys, and read budget.
 | --- | --- |
 | `--state`, `--step`, `--placement`, `--job JOB` (repeatable; not with `--placement`), `--raw`, `--allow-job-collector`, `--force` | a workspace only |
 | `--dry-run`, `--prefer NAME`, `--exclude PATTERN`, `--collector DIR` | a calculation tree only |
-| `--into PATH`, `--id-base BASE`, `--id-series SERIES`, `--no-id-ledger`, `--id-ledger PATH`, `--no-bare-runs`, `--upgrade`, `--records TYPE=NAME[,NAME...]`, `--degraded`, `--fail-fast`, `--batch-size N` | both |
+| `--into PATH`, `--id-base BASE`, `--id-series SERIES`, `--no-id-ledger`, `--id-ledger PATH`, `--no-bare-runs`, `--upgrade`, `--records TYPE=NAME[,NAME...]`, `--validate`, `--degraded`, `--fail-fast`, `--batch-size N` | both |
 
 An option for the other kind of target is refused. For a workspace, `collect`
 streams one `CollectedJob` summary per finished job as JSON lines; `--raw`
@@ -1531,7 +1576,9 @@ additive layout change, and `--records TYPE=NAME[,NAME...]` (repeatable, once
 per type) declares and stores that entry type only as the named registered
 records, converting other values to the first, for example
 `--records structures=atomistic-numeric-unitcell-structure` for a float-only
-structure store (see {doc}`/details/collecting`). Every form ends with one
+structure store (see {doc}`/details/collecting`). Records are stored without
+running their own checks unless `--validate` is given, which fails a job whose
+record is refused with a `storage_error`. Every form ends with one
 `httk-workflow-collect-summary` line, and the command exits nonzero when any
 job was degraded, failed to store, or had an unreadable `job.json`. A job in
 debug mode (`job unlock`) is degraded unless `--force` is given, which collects
@@ -1586,8 +1633,8 @@ httk v1 collect --workflow-dir PKG --into results.sqlite --id-base httk.v1 ROOT
 `finished`, `unfinished_by_status`, and `skipped_no_rundir`. Each collected
 report carries `identity_stable`: `false` for a task whose identity is
 path-derived because it has no `ht.manifest`. With `--into`,
-`--records TYPE=NAME[,NAME...]` selects the stored record kinds as for
-`httk collect`.
+`--records TYPE=NAME[,NAME...]` selects the stored record kinds and
+`--validate` checks the records before storing them, as for `httk collect`.
 
 ## Remotes
 
@@ -1708,7 +1755,8 @@ core-managed `identity.json` and `keys/`, global remotes and launchers);
 ### Projects
 
 The project anchor and every project verb (`init`, `show`, `import-v1`,
-`export`, `check`, `repair`, `manifest`, `verify`, `seal`, and `unseal`) belong
+`export`, `check`, `repair`, `manifest`, `verify`, `template`, `seal`, and
+`unseal`) belong
 to *httk-core*. *httk-workflow* registers the
 **workspace** as a project-*member* kind, so core's verbs delegate a
 workspace's internals to it: what to leave out of a manifest, how to seal it,
