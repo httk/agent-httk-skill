@@ -125,7 +125,7 @@ exceeds 200 files, the most the claude.ai skill upload accepts.
 ## Release
 
 Publish a GitHub release whose tag is `v` plus the plugin manifest version
-(e.g. `v2.1.0`), created in the GitHub UI with **New release**. The release
+(e.g. `v2.1.5`), created in the GitHub UI with **New release**. The release
 workflow then checks the tag against the manifests, builds from the tagged
 commit, and attaches all four ZIPs and a `SHA256SUMS` file to the release.
 Re-running the workflow replaces the attached files.
