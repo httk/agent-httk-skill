@@ -130,7 +130,7 @@ workflows*).
 ## Manifest essentials
 
 `[workflow] name` is required (the registry key and `job.json` workflow
-field). `requires = ["httk-workflow>=2.2.0", ...]` declares minimum
+field). `requires = ["httk-workflow>=2.1.5", ...]` declares minimum
 distribution versions; it is recorded at installation and checked at claim
 time — a manager whose environment doesn't meet it just leaves the job for
 another manager (`job why` and `job precheck` name the unmet requirement),

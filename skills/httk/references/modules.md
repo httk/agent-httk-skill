@@ -130,7 +130,8 @@ See `campaign.md` for the end-to-end playbook. Summary of the model:
   build on are `httk.codes.vasp` from *httk-workflow-vasp*, built on the public
   toolkit `httk.workflow.codes`. The same `httk.codes.<code>` pattern holds for
   all eight codes (abinit, cp2k, gromacs, lammps, orca, phonopy, qe, vasp):
-  `pip install httk-workflow-<code>` or `pip install "httk2[<code>]"`. A single runner file
+  `pip install httk-workflow-<code>` or `pip install "httk2[<code>]"` (cp2k and orca are
+  not on PyPI yet: install them from their GitHub repositories). A single runner file
   (`job new ./my_runner.py`), or a **workflow package directory** with
   `httk_workflow.toml` (declared inputs/outputs/parameters/environment,
   instantiate/collect hooks as Python or any executable, any-language

@@ -23,8 +23,9 @@ scale. It is distributed as a family of packages sharing the `httk` namespace:
 
 `pip install httk2` installs the standard set, including serving. Simulation-code
 support is separate: `httk-workflow-{abinit,cp2k,gromacs,lammps,orca,phonopy,qe,vasp}`
-(namespace `httk.codes.<code>`; phonopy needs vasp). Only vasp is on PyPI
-(`pip install httk-workflow-vasp` or `"httk2[vasp]"`); install the others with
+(namespace `httk.codes.<code>`; phonopy needs vasp). All but cp2k and orca are
+on PyPI (`pip install httk-workflow-<code>` or `"httk2[<code>]"`; `"httk2[codes]"`
+installs all six); install cp2k and orca with
 `pip install "httk-workflow-<code> @ git+https://github.com/httk/httk-workflow-<code>"`.
 Metapackage name is ASCII `httk2`; the project is written *httk₂* in prose.
 
