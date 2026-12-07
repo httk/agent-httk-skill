@@ -46,7 +46,7 @@ ZIP for each installation contract:
 | Artifact | Use |
 | --- | --- |
 | `httk-skill.zip` | Direct skill upload in ChatGPT or Claude |
-| `httk-plugin.zip` | Native OpenAI plugin submission or installation |
+| `httk-openai-plugin.zip` | Native OpenAI plugin submission or installation |
 | `httk-claude-plugin.zip` | Native Claude plugin upload, marketplace, or Claude Code |
 | `httk-agent-plugin.zip` | Agent Plugins v1 clients such as ChatGPT, Codex, VS Code, Cursor, GitHub Copilot, and Kiro |
 
@@ -87,7 +87,7 @@ ln -s "$PWD/skills/httk" /path/to/project/.claude/skills/httk
 ## Install or publish the OpenAI plugin
 
 The repository root is an OpenAI skills-only plugin. Its distributable archive
-is `httk-plugin.zip`, with a top-level `httk/` plugin directory containing the
+is `httk-openai-plugin.zip`, with a top-level `httk/` plugin directory containing the
 manifest and bundled skill. Use the repository or archive in the OpenAI plugin
 testing and submission workflow. Public discovery in ChatGPT requires
 publishing through OpenAI's plugin directory; a public GitHub repository alone

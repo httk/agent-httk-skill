@@ -295,7 +295,7 @@ def build() -> tuple[Path, Path, Path, Path]:
 
     common_plugin_files = skill_files + [LICENSE_FILE, PRIVACY_FILE, TERMS_FILE]
 
-    openai_archive = DIST_DIR / "httk-plugin.zip"
+    openai_archive = DIST_DIR / "httk-openai-plugin.zip"
     openai_files = _files_under(ROOT / ".codex-plugin") + common_plugin_files
     openai_entries = [
         (path, f"httk/{path.relative_to(ROOT).as_posix()}") for path in openai_files
