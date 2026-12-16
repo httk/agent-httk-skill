@@ -14,7 +14,9 @@ implementation.
 Path, query, and header parameters are supported only as simple strings, with an
 optional string `enum`; required parameters are enforced. Path declarations must
 exactly match the variables in their path template. Formats, defaults, coercion,
-and other parameter constraints are intentionally rejected.
+and other parameter constraints are intentionally rejected. Header values that
+arrive on several field lines are combined with `, ` before validation and
+handler dispatch (RFC 9110 §5.3).
 
 The protocol or prototype owns its OpenAPI document and JSON Schema documents.
 The adapter derives everything it can from them — routes, methods, statuses,
@@ -85,7 +87,7 @@ Response values are schema validated before they are serialized.
 These accessors also let an implementation be tested against its own contract, so
 that facts written in Python — which error document an operation produces, which
 media types it can return — cannot silently drift from the document that declares
-them. `httk.serve.dsp` does this in `tests/test_dsp_contract_agreement.py`.
+them. `httk.serve.dsp` does this in `tests/module/test_dsp_contract_agreement.py`.
 
 ## Binding handler parameters
 
@@ -159,6 +161,35 @@ sent. A handler may also set `after_response` directly on the `OpenAPIResponse`
 it returns.
 
 ## Errors
+
+Request failures the adapter detects reach `request_error_handler` as an
+`OpenAPIRequestError`. Its `detail` is fixed server text that never contains a
+request value, so it may be placed in a response, and its `status` is the
+status to answer with, `400` for a malformed request. Declare it on operations
+with a request body. A status the operation does not declare is never answered
+by the adapter: it raises `OpenAPIContractError`, as for any other undeclared
+response.
+
+The application's request boundary answers a malformed `Content-Length` (`400`),
+a body over the `request_body_bytes` limit (`413`) and a path holding a control
+character (`404`) before the adapter routes the request, on any operation and
+outside the contract, in the format `boundary_error_response` builds. The
+adapter's own `413` is therefore not reached while the boundary is in place.
+Body limits, the request boundary, strict JSON parsing and the no-echo rule are
+described in {doc}`untrusted_input`.
+
+A handler response that fails its declared schema raises `OpenAPIContractError`
+with the full validator diagnostic (the failing value and its JSON path), for
+the server's log; the client gets the server's plain `500`. Request
+validation never computes that diagnostic. `OpenAPISchemaRegistry.validate`
+and `contract.validate` give it only when called with `diagnostic=True`, which
+is meant for documents the server produced.
+
+Requests that reach no operation get Starlette's plain-text `404` or `405`;
+trailing-slash variants of routes are not redirected, and a path holding a
+control character answers the plain `404` before routing. `debug=True` renders
+Starlette's debug page, which shows request headers, bodies and frame locals;
+never enable it on a reachable deployment.
 
 Use `exception_handlers` only for deliberate protocol exception types, such as a
 protocol's declared error object. Unexpected handler exceptions are left to the

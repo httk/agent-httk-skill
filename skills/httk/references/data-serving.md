@@ -263,9 +263,29 @@ rest is percent-encoded); exclusive with `--data-path`. `--site DIR` replaces
 the default site (`--list-widgets` lists its widgets; `--site-config NAME` picks a configuration). The default site is built from three widgets: `optimade_catalog`,
 `optimade_browser`, `optimade_entry`. No authentication.
 
+Run inside a workspace, with `-w WS`, or with `--run SELECTOR` (job tag, key or
+UUID; repeatable), `httk serve STORE` also serves that workspace's files, job
+inputs and postprocess outputs without `--data-path`, and `--run` prints the
+URL of each selected job's stored run. Without `--public-url`, the `Host`
+header must name `localhost`, a loopback address, the bound address or a host
+given with `--allowed-host HOST[:PORT]` (fixed-text `400` otherwise).
+
 `httk serve --no-site STORE` takes the same `--data-path`/`--data-url`;
 with `--data-path` it also serves the bytes at `/data/` beside the API. The
 served file urls follow the request origin, or `--public-url` behind a proxy.
+
+## httk-serve: HTTP APIs, sessions and DSP catalogues
+
+`httk.serve.http` builds contract-driven JSON APIs (`create_openapi_app`,
+which installs the shared `RequestBoundary`: bounded bodies, strict JSON,
+fixed-text errors that never echo request text), static files, outbound
+webhooks with an explicit callback-address policy, and stateless anonymous
+bearer sessions (`AnonymousSessions`, `create_anonymous_session_app`).
+`httk.serve.dsp` serves a store as a DSP/DCAT-AP minimal public catalogue, with
+consumer-bound negotiations and transfers, a per-transfer bearer data plane for
+protected datasets, catalogue paging and bounded callbacks. Snapshot docs:
+`references/docs/httk-serve/http/` (`sessions.md`, `webhooks.md`,
+`untrusted_input.md`) and `references/docs/httk-serve/dsp.md`.
 
 ## httk-serve: websites
 

@@ -43,6 +43,10 @@ def render(context):
     )
 ```
 
+A widget whose output holds per-request state, such as an expiring token, sets
+`WidgetRenderResult(..., no_store=True)`; the served page then carries
+`Cache-Control: no-store` (see {doc}`untrusted_input`).
+
 The engine owns an isolated registry for each site instance. Re-declaring the
 same path with identical bytes and content type is allowed; conflicting
 declarations fail the page render. During static publication, only assets used
@@ -150,7 +154,10 @@ app = create_asgi_app("src", table_token_secret=os.environ["HTTK_SERVE_WEB_TABLE
 
 `HTTK_SERVE_WEB_TABLE_TOKEN_SECRET` is also read when no explicit value is supplied.
 Tampered, expired, cross-route, and cross-widget tokens are rejected before the
-provider is called. Set `TablePage.revision` when the backend can pin a dataset
+provider is called. A page whose query is beyond the table bounds (more than 256
+keys, a key over 256 or a value over 16 384 characters, or a token state too
+large to sign) answers a fixed-text `400 Bad Request`, and a page that issued a
+continuation token is served with `Cache-Control: no-store`. Set `TablePage.revision` when the backend can pin a dataset
 revision; its continuation request receives that value and a changed revision
 causes a reset response. `revision=None` is the ergonomic default and explicitly
 has live (non-snapshot) backend semantics.
@@ -193,12 +200,15 @@ links require both a safe site-local `detail_route` and a selected
 `{"name": "join", "separator": ", "}`. Formula digit runs are rendered in
 `sub` elements; all formatter output remains text-only.
 
-A column mapping may also carry an optional `description`. Every column header
-always gets a `title` hover hint that starts with the prefixed OPTIMADE field
-name (its `key`), so a reader can discover the exact filterable field name by
-hovering the header; when `description` is set, the hint becomes
+A column mapping may also carry an optional `description`. By default every
+column header gets a `title` hover hint that starts with the prefixed OPTIMADE
+field name (its `key`), so a reader can discover the exact filterable field
+name by hovering the header; when `description` is set, the hint becomes
 `<key> — <description>`. The hint is baked into the `<th>` at render time and
-needs no JavaScript. The `description` is bounded like other display text and,
+needs no JavaScript. An explicit `title` replaces the hint, and `title=None`
+omits it: the OPTIMADE browser does so for its selected-kind column, whose key
+comes from the page URL, and sets the hint only once `/info` confirms that
+kind. The `description` is bounded like other display text and,
 when present, is also carried in the inert configuration.
 
 At page load, the browser validates the local configuration and negotiates the
@@ -256,8 +266,12 @@ and `data_available` meta counts) and describes the active filter and sort as
 pills. Filter description is all-or-nothing: a filter containing `OR`, `NOT`,
 parentheses, or any clause the widget cannot render in human terms produces no
 filter pills rather than a misleading partial description. The sort pill drops
-`id` components, which are pagination tiebreakers, and is omitted entirely when
-the effective sort equals the authored default. No summary output is emitted when
+`id` components, which are pagination tiebreakers, and pills the authored
+default like any other sort; an explicit empty `sort_query` URL parameter
+removes it.
+It is omitted when the sort names something other than at most 16 OPTIMADE
+property names of at most 128 characters each, and its text is truncated at
+256 characters. No summary output is emitted when
 `summary` is unset.
 
 When `sort_query` is set, column headers whose field the OPTIMADE service
@@ -347,6 +361,20 @@ Three built-ins make a browsing site over an OPTIMADE API (the
   `entry_route`. Reads `type`, `kind`, `filter` and `sort` from the page URL.
 - `optimade_entry(base_url, entry_route="entry", browse_route="browse")`: one
   entry from `?type=<type>&id=<id>`, with provenance and alternatives.
+
+The `type` and `kind` from the page URL are applied as data but never shown as
+text by the server: a known type is named by its label, and an unknown type or
+a kind by the generic "Selected entry type" or "Selected record kind" until the
+browser confirms it from `/info` and shows its real label.
+
+With `summary=`, the filter pills follow the fixed label "Your filter:" and show
+a string value in double quotes, so they read as the visitor's own filter. When
+the OPTIMADE service rejects a filter with an HTTP 400 that carries
+`errors[0].meta.filter_excerpt`, the table shows its fixed message followed by a
+box headed "This is the OPTIMADE filter string you provided as part of the
+request:" (a fixed client-side text, never the server's), the excerpt in a
+monospace block, and a caret under the character at
+`meta.filter_excerpt_position`. No other server error text is shown.
 
 ## OPTIMADE field definitions
 

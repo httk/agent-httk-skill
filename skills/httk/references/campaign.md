@@ -345,6 +345,27 @@ per manager); each manager owns its allotment.
   one, and attesting a still-running owner can apply a request twice and run
   work twice.
 
+### Scheduling algorithms
+
+A manager's *scheduling algorithm* decides which eligible ready jobs start.
+`greedy` (default) starts the jobs that fit, in priority order, so a large job
+can starve behind a stream of small ones. `aging` lowers a job's effective
+priority by one per waited `interval` (default 10 min) and, once a job has
+waited `reserve_after` (default 1 h), starts the longest-waiting overdue job
+before any other (no backfill):
+
+```console
+httk workspace set -w WS manager.scheduling=aging
+httk workspace set -w WS manager.scheduling.aging.reserve_after=4:00:00
+httk run -w WS --scheduling aging --scheduling-option interval=30:00
+```
+
+`--scheduling`/`--scheduling-option` pin the managers they start; a launcher's
+pins win over both. Installed packages add algorithms through the
+`httk.registry.scheduling` tier; see
+`references/docs/httk-workflow/details/taskmanager.md` (Scheduling) and
+`details/scheduling_algorithm_authoring.md`.
+
 ## 6. Fetch results home and collect
 
 ```console
@@ -362,16 +383,30 @@ finished job; options: `--raw` (mechanical `JobRecord`s),
 `--degraded` (show only jobs that degraded), `--allow-job-collector` (trust
 job-pinned collect hooks), `--into STORE` (store collected entries straight
 into an httk-store store — degraded jobs are skipped and the exit code says so).
-`httk postprocess --workspace WS NAME` runs a workflow's curated
-post-collection script (e.g. `relaxation-report`/`relaxation-plot` of the
-`workflows-vasp` relaxations, `report`/`plots` of every atomate2 package).
+With `--into`, a job the store already holds is skipped unless it finished
+again since: a changed result becomes a revision, while an identical result
+with new times is a storage error unless `--skip-identical` keeps the stored
+run (`--recollect` collects stored jobs again, e.g. after installing a
+collector).
+
+`httk postprocess SCRIPT [JOB…]` (`-w WS`; default: every succeeded job) runs a
+workflow's curated post-collection script (e.g. `relaxation-report`/
+`relaxation-plot` of the `workflows-vasp` relaxations, `report`/`plots` of
+every atomate2 package) into `<workspace>/postprocess/<job key>/SCRIPT/`, never
+into the payload, so sealed jobs can be postprocessed. A second run is refused
+rather than overwriting the declared outputs; `--force` replaces them. The
+script comes from the registered workflow by short name, or from the job's own
+verified tree only with `--allow-job-collector`.
 A script that declares `outputs` (file patterns) in its manifest can be stored
-as provenance runs: collect the jobs, run the script, then
-`httk collect WS --postprocess NAME --into STORE --id-base BASE` (no `--into`
-previews). One run per job and script (input edge to the job's run, files as
-outputs), served by `httk serve --no-site STORE`. Unchanged output stores
-nothing; output equal to an earlier revision is an error; a store without a
-`files` family needs `--upgrade` the first time.
+as provenance runs: `httk collect --postprocess SCRIPT --into STORE --id-base
+BASE` (repeatable `--postprocess`) collects the jobs, then runs each script only
+where the store lacks its output or the job's run changed
+(`--rerun-postprocess` reruns everywhere) and stores one run per job and
+script (input edge to the job's run, files as outputs). A store without a
+`files` family needs `--upgrade` the first time. Browse the result with
+`httk serve STORE --run TAG`: run inside the workspace (or with `-w WS`), it
+also serves the workspace's files and prints the URL of each selected job's
+stored run.
 
 In Python, `collect()` yields `CollectedJob`s with typed `outputs` per declared
 role, the provenance `Run` record, `products` links, and degradation reasons

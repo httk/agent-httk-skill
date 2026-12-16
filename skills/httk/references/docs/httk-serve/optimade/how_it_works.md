@@ -21,8 +21,9 @@ ASGI request
    catch-all GET route. It builds a `RawRequest` (base URL, representation,
    query string) and renders the resulting `EndpointResponse`. All errors are
    converted to OPTIMADE JSON:API error documents. Before calling `process()`,
-   the runtime answers API requests under the unversioned base URL with a 307
-   redirect to the same endpoint under `/v1/` (honoring `api_hint`); the
+   the runtime answers API requests for a known endpoint under the unversioned
+   base URL with a 307 redirect to the same endpoint under `/v1/` (honoring
+   `api_hint`); the
    engine itself still serves unversioned requests for in-process callers.
 
 2. **Engine** (`httk.serve.optimade.engine`): `validate_optimade_request()` resolves
@@ -215,6 +216,79 @@ uninterpretable value such as a timestamp that is not RFC 3339 is `400`.
 `meta.query.representation` is the requested path below the base URL, without
 the version segment (`/structures?filter=...`).
 
+## Error responses and request text
+
+Error responses never repeat request text in their `detail`, which a reader
+could take for a statement of the organisation running the service. Each
+`detail` is a fixed sentence; the JSON:API `source` member names the offending
+query parameter (`{"parameter": "filter"}`) or header (`{"header": "Host"}`).
+Two kinds of request text are repeated, each framed as coming from the request:
+
+- A refused property or relationship name that has the form of an OPTIMADE
+  identifier (lowercase letters, digits and underscores, at most 128
+  characters) is named single-quoted at the end of a sentence saying the
+  request names it, for example `The sort parameter of this request names a
+  property that cannot be sorted on: 'xyz'.` A `response_fields`, `sort` or
+  `include` value that is not a comma-separated list of such names (at most 256
+  of them) is refused without repeating it; an `include` name outside that form
+  (such as one holding `-`) is accepted only when it is a served entry type.
+  A filter that names several unknown
+  properties is refused without naming them.
+- A filter syntax error says only the reason and the 1-based character position
+  in `detail`, for example `The filter in this request is not valid OPTIMADE
+  filter syntax (unexpected symbol at character 12).` Its `meta` holds the
+  excerpt:
+
+  ```json
+  {
+      "status": 400,
+      "title": "Bad request",
+      "detail": "The filter in this request is not valid OPTIMADE filter syntax (unexpected symbol at character 13).",
+      "source": {"parameter": "filter"},
+      "meta": {
+          "filter_excerpt_title": "This is the OPTIMADE filter string you provided as part of the request:",
+          "filter_excerpt": "nelements = = 1",
+          "filter_excerpt_position": 12
+      }
+  }
+  ```
+
+  `filter_excerpt` holds at most 40 characters of the filter around the error,
+  with `…` where it is cut; control, format and line-separator characters are
+  shown as `\uXXXX` escapes, so it is one printable line. The window shrinks
+  evenly around the error until the excerpt, escapes and `…` included, is at
+  most 120 characters.
+  `filter_excerpt_position` is the 0-based index of the error character in the
+  excerpt, for drawing a caret. A lexer error the parser cannot place has no
+  excerpt.
+
+The protocol-required echoes remain: `meta.query.representation`, the query
+string, and a known endpoint path, of a version redirect's `Location`, and
+`links.next`, built from
+validated parameters. An unexpected exception answers `500` with the fixed
+detail `Internal server error.` and is logged with its traceback. Warnings
+collected from the service's loggers reach `meta.warnings` only as server text:
+a record logged with a literal message and no arguments is sent as written, the
+store's warning about unknown filter properties becomes a fixed sentence, a
+warning a federated OPTIMADE service reported becomes the fixed sentence `A
+federated OPTIMADE service reported a warning; its text is not shown.`, any
+other record becomes a generic warning (its text stays in the server log), and
+at most 32 warnings are sent. Unknown provider-specific `response_fields` give
+one fixed warning, however many are named.
+
+Integer parameters (`page_limit`, `page_offset`, `offset`, `_httk_as_of` and
+`dimension_slices` bounds) must be at most 19 ASCII decimal digits and below
+2^63; `page_offset` also accepts a leading `-` and treats a negative value as
+0, and `api_hint` components have at most 4 digits. A `sort` that names one
+property twice is a `400`. Decoded paths with a control character answer a
+plain `404`, and a query string that is not UTF-8 a plain `400`. Only an
+unversioned path the versioned API serves is redirected: `info` (optionally
+followed by a served entry type), `links`, `partial_data/<served type>/…`, or a
+served entry, revision or alternative endpoint followed by anything; the
+unversioned base and `versions` are served directly. Any other unversioned path,
+and one with a `.` or `..` segment, answers the fixed `404` with no `Location`.
+No trailing-slash redirects are made.
+
 ## The `_httk_relationships` filter extension
 
 httk adds one provider-specific extension to the OPTIMADE filter grammar for
@@ -338,10 +412,21 @@ with a `meta.partial_data_links` entry pointing at
 `partial_data/<type>/<id>/<property>`, which streams the data in the JSON Lines
 format. A client may instead request an inline slice with the
 `dimension_slices=name[start:stop:step]` query parameter (single-entry
-endpoints only); note that `stop` is *inclusive* per the specification. Values
+endpoints only); note that `stop` is *inclusive* per the specification. A
+request names at most 256 slices, each dimension name at most 128 characters;
+beyond either it answers a fixed-text `400`. Values
 that are constant across a dimension (e.g. `nelements` across a trajectory's
 frames) are served as single-item `constant` compact lists, which is legal
 because those axes are declared `compactable`.
+
+A `partial_data` read that returns no items before the property's declared
+length is a fixed-text `500`, never a `PARTIAL-DATA-END` marker, which would
+tell the client the remaining values are `null`; so is an entry the backend
+returns without its own `id`, since the request's id or alias is never echoed
+as the entry id. JSON output is strict: a
+provider value that JSON cannot carry, such as `NaN` or an infinity, fails the
+whole response with a fixed-text JSON:API `500` (logged server-side) rather
+than emitting non-standard JSON.
 
 ## Differences from the httk v1 implementation
 
@@ -355,3 +440,7 @@ because those axes are declared `compactable`.
   endpoints, offsets beyond the result set) — see the regression tests in
   `tests/`.
 - Timestamps in `meta` are now UTC.
+- A served provider-specific property (for example `_httk_extra`) that has no
+  extractor and is read from the row's attribute of the unprefixed name is
+  served under its prefixed name, as OPTIMADE requires. httk v1 emitted it
+  without the prefix.

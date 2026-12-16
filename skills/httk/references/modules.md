@@ -211,7 +211,9 @@ See `campaign.md` for the end-to-end playbook. Summary of the model:
 See `data-serving.md`. In one line each: `httk.serve.web` (Jinja2 sites,
 widgets, static publishing, Starlette ASGI runtime — used by httk.org);
 `httk.serve.optimade` (a generic OPTIMADE v1.3 protocol server fed by
-`EntryProvider`s). The read-only *client* of remote OPTIMADE APIs,
+`EntryProvider`s); `httk.serve.http` (contract-driven JSON APIs, anonymous
+bearer sessions, webhooks, one untrusted-input boundary); `httk.serve.dsp`
+(DSP/DCAT-AP catalogues with a protected data plane). The read-only *client* of remote OPTIMADE APIs,
 `OptimadeStore`, lives in `httk.store.optimade` (see `data-serving.md`).
 
 ## Starting new things

@@ -362,11 +362,18 @@ When giving more than one `JOB`, name the workspace explicitly.
 
 ### Selecting jobs
 
-`JOB` is a job UUID, a `tag--uuid` job key, any unique prefix of either, or a
-path inside the workspace. A job directory names one job; a placement directory
-names every job below it; and a glob expands to matching entries. Relative
-paths are resolved from the current working directory and must remain inside
-the selected workspace. A job's directory name changes at every move, so
+`JOB` is a job UUID, a `tag--uuid` job key, a tag, any unique prefix of a UUID
+or key, or a path to or inside a job. A selector is tried in this order: a glob
+expands to matching entries; an existing path inside the workspace's `jobs/`
+tree names the job directory it is or lies inside (a file in a job, or a staged
+child's payload, names that job), and a directory holding jobs (a state, a
+placement) names every job below it; then an exact UUID or key; then an exact
+tag; then a unique prefix. A tag several jobs carry, or a prefix of several, is
+refused with the candidates listed. A path outside `jobs/` is not a path
+selector, so a directory in the current directory named like a tag does not
+shadow the tag; a directory below `jobs/` does (from `jobs/`, `succeeded` is
+every succeeded job), so use the key there. Relative paths are resolved from
+the current working directory. A job's directory name changes at every move, so
 scripts should use UUIDs or keys.
 
 Remote `job show`, `job log`, `job why` and `job delete` accept canonical
@@ -890,8 +897,8 @@ replaces their implicit state (`--step` without `--state` selects from every
 unowned state except `away`; `--state away` is refused by push, pull and
 transfer). `--resume`, `--release` and `--destination-id` stay on `job move`.
 
-Jobs are selected by name with `--job` (a UUID, key, unique prefix, path or
-glob), or by state with `--state STATE`, which takes every job of SRC in that
+Jobs are selected by name with `--job` (a UUID, key, tag, unique prefix, path
+or glob), or by state with `--state STATE`, which takes every job of SRC in that
 state (any state of `job list --state` except `owned`), optionally only under a
 placement prefix with `--placement PREFIX`. Both repeat and combine; a job
 selected twice moves once. `--step STEP` (repeatable) narrows `--job` and
@@ -1468,14 +1475,22 @@ through the workspace daemon's exchange.
 
 | Command | What it does | Notable options |
 | --- | --- | --- |
-| `run` | run managers through the workspace launcher until the workspace is idle, or keep serving with `--keep-running`; `--campaign` starts a manager per campaign partition (see [Campaigns](#campaigns)) | `--workspace`, `--campaign`, `--partition`, `--workers`, `--worker-resource`, `--allocation`, `--count`, `--pool`, `--capability`, `--placement`, `--keep-running`, `--idle-timeout`, `--idle-grace`, `--time-limit`, `--deadline-margin`, `--drain-timeout`, `--join-grace-seconds`, `--gc-interval`, `--heartbeat-interval` (default 30 s), `--poll-interval` (default 1 s), `--inline`, `--launcher`, `--detach`, `--log-level`, `--log-file`, `--json-logs`, `--adapter-timeout` |
+| `run` | run managers through the workspace launcher until the workspace is idle, or keep serving with `--keep-running`; `--campaign` starts a manager per campaign partition (see [Campaigns](#campaigns)) | `--workspace`, `--campaign`, `--partition`, `--workers`, `--worker-resource`, `--allocation`, `--count`, `--pool`, `--capability`, `--placement`, `--scheduling`, `--scheduling-option`, `--keep-running`, `--idle-timeout`, `--idle-grace`, `--time-limit`, `--deadline-margin`, `--drain-timeout`, `--join-grace-seconds`, `--gc-interval`, `--heartbeat-interval` (default 30 s), `--poll-interval` (default 1 s), `--inline`, `--launcher`, `--detach`, `--log-level`, `--log-file`, `--json-logs`, `--adapter-timeout` |
 
 It follows the binding: a local workspace uses its `manager.launch` setting
 (the built-in `process` launcher by default), and a remote workspace invokes the
 same command on its owner. It also takes `--setting KEY=VALUE` (repeatable, not
 shown in `--help`), which pins `manager.confine`, `manager.launch_template`,
-`manager.launch_mpi`, `manager.confine.block_mpi_spawn`, `manager.bind_cpus` or
-a `confine.*` key on the managers for their lifetime; any other key is refused.
+`manager.launch_mpi`, `manager.confine.block_mpi_spawn`, `manager.bind_cpus`,
+`manager.scheduling`, a `manager.scheduling.*` option or a `confine.*` key on
+the managers for their lifetime; any other key is refused.
+
+`--scheduling NAME` selects the managers' scheduling algorithm (`greedy`, the
+default, `aging`, or an installed one), and `--scheduling-option OPTION=VALUE`
+(repeatable, after `--scheduling`) sets one of its options; they pin
+`manager.scheduling` and `manager.scheduling.NAME.OPTION`, so a `--setting` or
+launcher pin of the same key wins. A mount-daemon remote and `--campaign`
+refuse them. See [scheduling algorithms](taskmanager.md#scheduling-algorithms).
 
 The workspace settings `manager.launch`, `manager.count`, `manager.workers`, and
 `manager.command` supply the defaults of `--launcher`, `--count` (managers at
@@ -1563,9 +1578,9 @@ See {doc}`monitor` for the panes, keys, and read budget.
 
 | Options | Apply to |
 | --- | --- |
-| `--state`, `--step`, `--placement`, `--job JOB` (repeatable; not with `--placement`), `--raw`, `--allow-job-collector`, `--force` | a workspace only |
+| `--state`, `--step`, `--placement`, `--job JOB` (repeatable; not with `--placement`), `--raw`, `--allow-job-collector`, `--force`, `--recollect`, `--postprocess SCRIPT`, `--rerun-postprocess` | a workspace only |
 | `--dry-run`, `--prefer NAME`, `--exclude PATTERN`, `--collector DIR` | a calculation tree only |
-| `--into PATH`, `--id-base BASE`, `--id-series SERIES`, `--no-id-ledger`, `--id-ledger PATH`, `--no-bare-runs`, `--upgrade`, `--records TYPE=NAME[,NAME...]`, `--validate`, `--degraded`, `--fail-fast`, `--batch-size N` | both |
+| `--into PATH`, `--id-base BASE`, `--id-series SERIES`, `--no-id-ledger`, `--id-ledger PATH`, `--no-bare-runs`, `--skip-identical`, `--upgrade`, `--records TYPE=NAME[,NAME...]`, `--validate`, `--degraded`, `--fail-fast`, `--batch-size N` | both |
 
 An option for the other kind of target is refused. For a workspace, `collect`
 streams one `CollectedJob` summary per finished job as JSON lines; `--raw`
@@ -1586,15 +1601,22 @@ it (through its registered collector; the runner copy's hook only with
 `--allow-job-collector`) and, with
 `--into`, stores its run with no mark that it was unlocked; its report carries
 `"unlocked": true` on every line, and `--raw` is not gated. `--force` also lets
-`--postprocess` collect such a job. See {doc}`/details/collecting`.
+`--postprocess` run on and store such a job. See {doc}`/details/collecting`.
 
-`--postprocess SCRIPT` (workspace only) collects the declared output files of
-that postprocess script's last run on each selected job instead of the job
-itself: `httk collect WS --postprocess NAME [--job JOB]... [--state S]
-[--step STEP] [--placement P] [--into STORE --id-base BASE [--upgrade]]`. The job must
-already be collected into the store. It is refused together with `--raw`,
-`--allow-job-collector`, `--no-bare-runs`, `--fail-fast`, `--batch-size`,
-`--degraded`, `--records`, tree-only options and tree targets, and ends with one
+With `--into`, a workspace or campaign collect skips the jobs the store already
+holds with their latest finish time (counted `already_collected`);
+`--recollect` collects them again, for example after installing a collector
+they were first collected without. A job that finished again with results
+identical to its stored run is a storage error; `--skip-identical` keeps the
+stored run instead (counted `identical`).
+
+`--postprocess SCRIPT` (repeatable; one workspace; requires `--into`) runs, after
+the job part, each script on every selected job whose output for it the store
+lacks or whose run this command stored or revised, replacing the script's
+earlier output on disk, and stores the declared output files as postprocess
+runs; `--rerun-postprocess` reruns it on every selected job. It is refused with
+`--campaign`, `--raw`, tree-only options and tree targets, and before anything
+runs when the workspace sets `postprocess.directory`. Each script ends with one
 `httk-workflow-postprocess-collect-summary` line. See
 {doc}`/details/collecting`.
 
@@ -1602,25 +1624,47 @@ already be collected into the store. It is refused together with `--raw`,
 
 | Command | What it does | Notable options |
 | --- | --- | --- |
-| `postprocess SCRIPT [JOB...]` | run the declared script SCRIPT for each selected job | `--workspace WS`, `--workflow-dir PKG`, `--state`, `--step`, `--placement`, `--output-dir DIR`, `--timeout`, `--json` |
+| `postprocess SCRIPT [JOB...]` | run the declared script SCRIPT for each selected job | `--workspace WS`, `--workflow-dir PKG`, `--state`, `--step`, `--placement`, `--output-dir DIR`, `--timeout`, `--force`, `--json`, `--quiet` |
 
 ```console
 httk postprocess relaxation-report --workspace WS
 httk postprocess relaxation-plot <job-id>
 ```
 
-Output is written outside the job payload, so a sealed job can be
+The script comes from the job's workflow as registered (an installed plugin,
+matched by its short name, or an in-process registration), else from
+`--workflow-dir PKG`; a workflow installed only into the workspace, or embedded
+in the job, is refused. `httk collect --postprocess` with `--allow-job-collector`
+may also run it from the job's installed package, or its own embedded workflow or
+unlocked runner copy, verified against the job's pin, as collect does for
+collectors. Output is written outside the job payload, so a sealed job can be
 postprocessed. The output root is `<workspace>/postprocess` by default, the
 `postprocess.directory` workspace setting when set, or `--output-dir DIR` for
 one invocation; each job's directory below it is
 `<root>/<placement>/<job_key>/<NAME>/`. A `JOB` selector cannot be combined with
 `--state`, `--step` or `--placement`. With `--json`, each result is one
-`httk-workflow-postprocess` object (version 2); without it, one
-`job_key<TAB>script<TAB>returncode<TAB>output_dir` line. The command exits `0`
-only when every selected script ran and returned `0`. Every completed run also
-leaves a receipt `.httk-postprocess.json` in its output directory (script,
-workflow, job, times, exit status and the declared `outputs`), which
-`httk collect --postprocess` reads.
+`httk-workflow-postprocess` object (version 2) whose `files` lists the produced
+files; without it, one `job_key<TAB>script<TAB>returncode<TAB>output_dir` line,
+followed for a script that exited `0` by one `<TAB><absolute path>` line per
+file matching its declared `outputs`. `--quiet` prints nothing for a job whose
+script exited `0` (`ERROR` and nonzero lines still print); it excludes
+`--json`. The command exits `0` only when every selected script ran and
+returned `0`. Every completed run also leaves a receipt `.httk-postprocess.json`
+in its output directory (script, workflow, job, times, exit status and the
+declared `outputs`), which `httk collect --postprocess` reads.
+
+A job whose output directory already holds files matching the script's
+declared `outputs` is refused (`ERROR … Refusing to overwrite: …`, naming an
+earlier failed run) and the command exits `1` after the other jobs. `--force`
+replaces them safely: the matching files and the old receipt move into the
+hidden `.httk-replaced/` beside them; a run that exits `0` discards it, while a
+failed run, a timeout or a launch failure deletes what it wrote there and moves
+the earlier files and receipt back, so they stay collected and downloadable. A
+`.httk-replaced/` left by an interrupted run is moved back, with a warning, the
+next time that script runs on the job. Undeclared files and directories are
+never touched, and a script declaring no `outputs` is never refused.
+`httk.workflow.postprocess(job, script, workspace=..., force=...)` runs one
+job from Python and returns the result with its `files`.
 
 ### `v1 collect`: harvesting finished *httk* v1 trees
 

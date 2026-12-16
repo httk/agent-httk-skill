@@ -11,7 +11,9 @@ A site source directory is expected to contain:
 - `content/`: page sources (`.md`, `.rst`, `.html`)
 - `templates/`: Jinja2 templates (for example `default.html.j2` and `base_default.html.j2`)
 - `static/`: static files copied as-is in publish mode
-- `functions/`: optional Python modules exposing `execute(...)`
+- `functions/`: optional Python modules exposing `execute(...)`; a function
+  name maps to its file by appending `.py`, so `calc.v2` is `functions/calc.v2.py`
+  (names holding a backslash are refused)
 - `widgets/`: optional site-local widget modules exposing `render(...)` (see {doc}`widgets`)
 
 ### Runtime flow
@@ -21,6 +23,14 @@ A site source directory is expected to contain:
 3. Function injection evaluates `*-function` metadata entries when query/post constraints are satisfied.
 4. Template rendering produces final HTML through Jinja2.
 5. ASGI serving returns responses, or static publishing writes `.html` output files.
+
+Templates see `query`, `postvars` and `request` (with `request.headers`): these
+are request data. A template that prints them makes the page repeat what a link
+or form sent, which the application itself never does. If you print them, do so
+only as a form field's value or after a fixed label such as "Your search:",
+never in sentences that read as the site's own statements; see
+{doc}`untrusted_input` for the full rules, including the 404 page, request
+limits, response headers and when a page is marked `Cache-Control: no-store`.
 
 ### Public API
 

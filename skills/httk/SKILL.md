@@ -129,14 +129,16 @@ httk run --workers 4 \
   --worker-resource matlab_license_slots 2
 ```
 
-See `references/campaign.md` for manifest and dynamic-resource declarations.
+See `references/campaign.md` for manifest and dynamic-resource declarations and
+for the scheduling algorithms (`greedy` by default, `aging` against starvation).
 Monitor with `job list`, `job show JOB`, `job why JOB` (explains a stuck job),
 `job debug --workspace WS JOB` (foreground single-job loop), or interactively with
 `httk monitor` (a paged terminal UI over local and remote workspaces —
 counts per state, job pages, details, cancel/pause/resume, transfer, removal;
 scales to 100k-job workspaces; `job list --json --limit N --after CURSOR` is the
-same paged data path for scripts). `JOB` is a job UUID, `tag--uuid` key or
-unique prefix of either, or an in-workspace path or glob; a job directory moves
+same paged data path for scripts). `JOB` is a job UUID, `tag--uuid` key, tag (exact;
+a tag several jobs carry is ambiguous), unique prefix of a UUID or key, a path
+to or inside a job, or a glob; a job directory moves
 between `jobs/<state>/` trees with its state, so from the project root after the
 quickstart `workspace/jobs/succeeded/silicon*` names the finished job. Change a
 job's course with `httk job cancel|pause|resume|restart JOB…` (`--reason TEXT` is
