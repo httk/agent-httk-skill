@@ -130,7 +130,9 @@ httk run --workers 4 \
 ```
 
 See `references/campaign.md` for manifest and dynamic-resource declarations and
-for the scheduling algorithms (`greedy` by default, `aging` against starvation).
+for the scheduling algorithms (`greedy` by default, `aging` against starvation),
+GPU shares through NVIDIA MPS (`gpu_share`, `manager.gpu_sharing=mps`), NUMA
+locality placement and `manager.launch_arguments`.
 Monitor with `job list`, `job show JOB`, `job why JOB` (explains a stuck job),
 `job debug --workspace WS JOB` (foreground single-job loop), or interactively with
 `httk monitor` (a paged terminal UI over local and remote workspaces —

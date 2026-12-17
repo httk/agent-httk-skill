@@ -220,7 +220,8 @@ The built-in Slurm prefix is `env SLURM_HOSTFILE=<nodefile> srun [--mpi=M]
 --ntasks=T --distribution=arbitrary --exact --cpus-per-task=C ...` (no
 `--nodes`/`--nodelist`; a custom `manager.launch_template` using
 `--distribution=arbitrary` must not pass them either). `manager.launch_mpi=<plugin>`
-adds `--mpi=<plugin>` (ignored with a template); Intel MPI needs `pmi2`:
+adds `--mpi=<plugin>` (ignored with a template) and `manager.launch_arguments`
+adds fixed words after the step's arguments; Intel MPI needs `pmi2`:
 `httk launcher set small manager.launch_mpi=pmi2`, then `httk daemon reload WS` (a running `daemon run` restarts on it).
 
 `manager.confine.block_mpi_spawn` (under `manager.confine=bwrap`) is `on`

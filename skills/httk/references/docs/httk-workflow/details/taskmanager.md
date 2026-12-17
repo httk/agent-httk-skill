@@ -267,7 +267,8 @@ manager is not missed. Exchange work it cannot progress, such as a return
 waiting for the client to fetch an earlier copy, does not hold it. A manager
 whose ready jobs wait for unavailable confinement also waits out the grace,
 re-probing, and then exits with status 2 naming confinement instead of
-reporting idle.
+reporting idle. Ready jobs left waiting for GPU health also end it with
+status 2; see [Sharing GPUs](#sharing-gpus-nvidia-mps).
 
 Pools whose name starts with `exchange-` belong to the exchange: adoption sets
 `exchange-<key>` from the bundle's `owner_key` (see {doc}`workspace_daemon`),
@@ -355,8 +356,9 @@ idle: 3 succeeded, 1 failed, 2 not claimable here (capability=gpu: 2), 0 waiting
 
 *Not claimable here* breaks ready jobs down by what this manager lacks: a pool,
 a capability, an unmet `requires` of the installed workflow, a workflow or call
-that is not installed or not built here, a resource beyond its capacity, a
-`mintime` beyond the time it has left, or unavailable confinement. If the
+that is not installed or not built here, a `gpu_share` it cannot place or GPU
+health ([Sharing GPUs](#sharing-gpus-nvidia-mps)), a resource beyond its
+capacity, a `mintime` beyond the time it has left, or unavailable confinement. If the
 manager reaches `--idle-timeout`, the advice names the mismatches and the flags
 that would clear them rather than just suggesting a longer timeout.
 
@@ -544,7 +546,9 @@ Slurm `--time` strings, such as `maxtime = "24:00:00"` in a manifest,
 `resources={"maxtime": "2:00:00"}` from the SDK, or `--resource maxtime=2:00:00`
 from the Bash bridge; `job.json` and the attempt context hold seconds. They are
 job requirements, never capacities: `--worker-resource`,
-`TaskManager(resources=...)` and campaign manager resources refuse them.
+`TaskManager(resources=...)` and campaign manager resources refuse them. The
+label `gpu_share` is reserved as well; see
+[Sharing GPUs](#sharing-gpus-nvidia-mps).
 
 Each time label resolves on its own (dynamic requirement, then step, then
 job). A manager enforces `maxtime`: an attempt still running `maxtime` seconds
@@ -641,7 +645,8 @@ knows its memory.
 - `nodes=N` gives the attempt N whole idle nodes to itself, the smallest ones
   in allocation order that together hold its `procs`, `gpus` and `mem`.
 
-Concurrent attempts never share a processor slot or GPU id. A job that can
+Concurrent attempts never share a processor slot, nor a GPU id except as
+[GPU shares](#sharing-gpus-nvidia-mps). A job that can
 never be placed even on an idle inventory, such as `nodes=3` on two nodes, is
 reported under `ready_blocked["resources"]` with the first of `nodes`, `procs`,
 `gpus`, `mem` that does not fit.
@@ -650,7 +655,10 @@ Every placed attempt is told what it got. Its context member `binding` holds
 `nodes` (per node: `host`, `procs`, `gpus` and, when placed, `mem`),
 `nodefile`, `file` and, when one applies, `launch`. `file` is `binding.json` in
 the attempt directory: the same object with each node's `gpu_ids` and `cpus`
-added when known. The runner environment carries `HTTK_WORKFLOW_NODELIST` (the
+added when known, and, on a node the manager
+[places by locality](#placing-by-locality-numa), `cpu_domains` and
+`gpu_domains`: the NUMA domain of each entry of `cpus` and `gpu_ids`, or
+`null` where unlocalized. The runner environment carries `HTTK_WORKFLOW_NODELIST` (the
 hosts, comma-separated), `HTTK_WORKFLOW_NODEFILE` (a file in the manager's
 launch record below `.httk-workspace/owners/` with exactly one host line per
 reserved processor slot, the `PBS_NODEFILE` convention) and
@@ -659,8 +667,9 @@ exposes the member as `Attempt.binding`, and Bash reads it with
 `httk_workflow_context binding`.
 
 The launch prefix is what a runner puts before its parallel command. It is
-`shlex`-quoted, so in Bash run `eval "$HTTK_WORKFLOW_LAUNCH vasp_std"` (or split
-it with `read -ra`). Inside a Slurm allocation it is
+`shlex`-quoted, so in Bash run `eval "$HTTK_WORKFLOW_LAUNCH vasp_std"`, and in
+Python split it with `shlex.split`; `read -ra` does not undo the quoting.
+Inside a Slurm allocation it is
 
 ```text
 env SLURM_HOSTFILE=NODEFILE srun [--mpi=M] --ntasks=T --distribution=arbitrary
@@ -686,13 +695,42 @@ httk workspace set -w WORKSPACE \
   manager.launch_template='mpirun -np {procs} --hostfile {nodefile}'
 ```
 
-A word that is exactly `{launch_arguments}` becomes the launch arguments a
+A word that is exactly `{launch_arguments}` becomes the
+`manager.launch_arguments` words (below) followed by the launch arguments a
 [scheduling algorithm](#scheduling-algorithms) chose for the attempt (zero or
-more words); without that word they are appended to the prefix, and inside a
-longer word the placeholder is refused.
+more words). Without that word the algorithm's arguments are appended to the
+prefix and a non-empty `manager.launch_arguments` is refused; inside a longer
+word the placeholder is refused.
 A template naming any other placeholder fails the attempt's preparation with
 `protocol_error`. Outside Slurm and without a template there is no launch
 prefix.
+
+The workspace setting `manager.launch_arguments` adds fixed words of your own
+to the launch prefix, split like shell words: on the built-in Slurm step they
+follow the step's own arguments, and with `manager.launch_template` they go at
+its `{launch_arguments}` word. Either way the words a scheduling algorithm
+chose come after them. The setting is never appended to a template: a template
+without a `{launch_arguments}` word and a non-empty setting fail the attempt's
+preparation with `protocol_error`. Where no prefix applies (outside Slurm
+without a template, and for [GPU shares](#sharing-gpus-nvidia-mps) in a Slurm
+allocation) it adds nothing, though a value that does not split like shell
+words (or has empty words or NUL) still fails every placed attempt. The manager reads it for each attempt, and a launcher can pin it like
+`manager.launch_mpi`; a launcher that pins its prefix can pin this setting to
+`""` so that workspace writers cannot add words to it.
+
+```console
+httk workspace set -w WORKSPACE \
+  manager.launch_arguments='--cpu-bind=cores --mem-bind=local --gpu-bind=per_task:1'
+```
+
+The hostfile decides where each rank runs, so do not add a second
+distribution (`-m`, `--distribution`), `--nodes` or `--nodelist`. The words
+apply to every attempt that gets a prefix. For a workspace whose Slurm-step
+attempts all run one rank per GPU, try the words above; otherwise leave out
+`--gpu-bind`, or have a scheduling algorithm add it per attempt through
+`LaunchOptions.launch_arguments`. `--gpu-bind=closest` may give a task several
+GPUs. Like the built-in step itself, these options still
+need acceptance on the target cluster.
 
 The code run helpers (`run_vasp`, `run_pw`, `run_cp2k`, `run_abinit`,
 `run_lammps`, the mdrun step of `run_gromacs`, and the `httk_<code>_run` Bash
@@ -719,9 +757,14 @@ locally, so the manager also binds it to its devices:
   mask does not hide devices).
 - With `manager.bind_cpus` true, the `slurm` (batch host only) and `host`
   probes split the manager's CPU affinity into equal slots, one per processor
-  slot, and the runner is pinned to the union of its slots' CPUs before it
-  starts. A pin the kernel refuses is logged as `attempt_pin_failed`. Thread
-  counts such as `OMP_NUM_THREADS` are not set.
+  slot (along NUMA domains where it can, see
+  [placing by locality](#placing-by-locality-numa)), and the runner is pinned
+  to the union of its slots' CPUs before it starts. In a confined attempt,
+  every parallel launch the manager starts for it is pinned to the same CPUs
+  before its gate opens. A pin the kernel refuses is logged as a warning
+  (`cannot pin attempt ... to CPUs ...`, or `cannot pin launch ... of attempt
+  ...` for a confined launch). Thread counts such as
+  `OMP_NUM_THREADS` are not set.
 
 ```console
 httk workspace set -w WORKSPACE manager.bind_cpus=true
@@ -731,6 +774,356 @@ Placement is in memory only: a replacement manager places its own attempts on
 its own inventory. The binding is information for well-behaved runners; there
 is no backfill or reservation, and device identity holds only for attempts
 executed locally.
+
+### Placing by locality (NUMA)
+
+On a node with several NUMA domains, such as a node of several Grace Hopper
+superchips, a run is often faster when each rank's CPUs, memory and GPU sit in
+one domain. A manager places the attempts it runs on its own node by locality
+when, at its start:
+
+- `manager.bind_cpus` is on;
+- two or more NUMA nodes hold CPUs of the manager's CPU affinity and together
+  partition it (a domain is a NUMA node holding CPUs of that affinity;
+  CPU-less NUMA nodes, such as a superchip's GPU memory, are not domains);
+- the allocation's node on this host has CPU slots of one width: the `host`
+  probe and the `slurm` probe on the batch host give them, an `exec:` probe
+  only when its slots are all equally wide.
+
+There is no setting of its own. The manager decides once at start; a later
+change of `manager.bind_cpus` stops or starts pinning as usual but does not
+turn locality on or off. Other nodes of a multi-node allocation are not placed
+by locality.
+
+What it changes:
+
+- The node's CPU slots are cut along the domains: each slot lies within one
+  domain where the widths allow, and a smaller `procs` capacity keeps slots
+  spread over the domains in proportion.
+- An attempt with GPUs gets CPU slots in its GPUs' domains (a block per GPU),
+  and slots of other domains only when those fall short.
+- An attempt without GPUs goes into one domain that holds all its slots when
+  one does, preferring domains whose GPUs are busy and the tightest fit, so
+  that domains with free GPUs stay free for GPU work (otherwise into the
+  domains with the most free slots).
+- Among idle GPUs that are interchangeable (same mode, health `ok`, no shares
+  and no MPS daemon), an attempt takes the one whose domain has the most free
+  CPU slots, unless a Slurm step chooses its GPUs or the attempt has the whole
+  node.
+
+Locality is a preference, never a refusal: it changes only which slots and
+GPUs an attempt is given. With the built-in scheduling algorithms (`greedy`,
+`aging`) every scheduling pass admits the same jobs as it would without it,
+given the same sequence of starts and ends; events of one particular GPU, such
+as its MPS daemon failing, can make the two diverge. Each attempt's
+`binding.json` lists the domain of each of its slots and GPUs (`cpu_domains`,
+`gpu_domains`, see [placement and binding](#placement-and-binding)).
+
+Right after its start line (and the GPU sharing line, if any), the manager
+log says which domains the
+manager uses, with the slots and GPUs its capacity keeps in each:
+
+```text
+placing by locality on gh001: domain 0 (CPUs 0-71, 72 slots, GPUs 0), domain 1 (CPUs 72-143, 72 slots, GPUs 1), domain 2 (CPUs 144-215, 72 slots, GPUs 2), domain 3 (CPUs 216-287, 72 slots, GPUs 3); unlocalized: 0 slots, GPUs none
+```
+
+A domain's CPUs are its whole NUMA node, which may include CPUs outside the
+manager's affinity. A GPU's domain comes from the CUDA driver (its host NUMA
+id) or else from its PCI device. Only CUDA device ids are placed in domains;
+MIG, ROCm and Level Zero ids stay unlocalized, and when the CUDA UUID probe
+fails every GPU does, with the reason appended as
+`(GPUs unlocalized: REASON)`. When `manager.bind_cpus` is on and two or more
+NUMA nodes hold the manager's CPUs but locality cannot apply, the line is
+instead `not placing by locality on HOST: REASON`, with reasons such as:
+
+- `the CPU slots of the node on this host are unknown or differ in width`
+- `this host's NUMA nodes do not partition the manager's CPUs`
+- `it has no allocation` or `the allocation has no node on this host`
+- `the manager's capacity leaves its node on this host no CPU slots`
+
+Nothing is logged with `manager.bind_cpus` off or on a host with a single
+domain. For log handlers, the records carry the event `locality_started`
+(fields `host`, `domains`, `unlocalized` and, after a failed probe,
+`gpu_reason`) or `locality_unavailable` (`host`, `reason`), both with context
+`locality`.
+
+Confined parallel launches are pinned like the runner (above). Memory is not
+bound: Linux normally places a page on the NUMA node of the CPU that first
+touches it, and the attempt is pinned before it starts, so its newly allocated
+memory is normally local, though the kernel allocates elsewhere when that node
+runs short. Page cache and shared memory already resident elsewhere, the MPS
+server's memory, memory left behind by a later `rebind`, and GPU-managed memory
+on Grace Hopper are not covered, and domain memory is not accounted. Strict
+binding, which trades remote allocation for local reclaim or an out-of-memory
+kill, is an explicit choice: `numactl --membind=N --` as a
+[scheduling algorithm's](#scheduling-algorithms) `LaunchOptions.wrapper`, or
+`--mem-bind=local` in `manager.launch_arguments` for Slurm steps. The wrapper
+binds only the runner and the processes it starts itself, not the ranks of a
+Slurm step or of a confined attempt's parallel launches.
+
+An attempt that gets a Slurm step (`srun`) still has its slots chosen this
+way, which keeps whole domains free for local work, but the step chooses its
+own cores and GPUs; the built-in step is unchanged, and
+`manager.launch_arguments` is the way to steer it.
+
+Size jobs to fit a domain. An attempt that does not declare `procs` gets the
+fair share ([how jobs are packed](#how-jobs-are-packed)), which with one
+worker is every slot of the node, across all domains; declare `procs` (and
+`mem`) per job.
+
+Limitations:
+
+- Only the manager's own node, and only with `manager.bind_cpus` on at start.
+- Slurm steps choose their own cores and GPUs, and CPU-only steps can overlap
+  attempts the manager pinned, which Slurm does not see; a workload of GPU
+  shares alone is the predictable configuration.
+- The MPS control daemons and servers are not pinned.
+- No per-rank binding: a multi-rank attempt is pinned to all of its slots, and
+  a runner that binds its ranks reads `cpu_domains` and `gpu_domains`. The
+  order of `gpu_ids` by domain is best effort.
+- Only idle GPUs are traded: a share that joins a GPU already holding shares
+  stays there, even when its CPUs are then in another domain.
+- An attempt on a Slurm batch host with a local `manager.launch_template`
+  (such as `mpirun`) gets locality for its slots but not for its GPUs.
+- Hyperthread siblings are not kept in one slot.
+- A scheduling algorithm that names slots or GPUs itself (explicit bindings,
+  `rebind`, `resume`, GPU modes), and events of one particular GPU (such as its
+  MPS daemon failing), are outside the guarantee that locality never changes
+  which jobs a pass admits.
+- On a host with several domains the CPU slots differ from those a manager
+  without locality would cut.
+- Locality has so far been tested only against emulated NUMA topologies; it
+  still needs acceptance on multi-domain hardware.
+
+#### Recipe: GPU shares on superchip nodes
+
+To run several one-rank GPU jobs per superchip through
+[GPU sharing](#sharing-gpus-nvidia-mps), each with its CPUs next to its GPU,
+turn on both settings:
+
+```console
+httk workspace set -w WORKSPACE manager.bind_cpus=true
+httk workspace set -w WORKSPACE manager.gpu_sharing=mps
+```
+
+and declare each GPU step as one rank per share:
+
+```toml
+[workflow.steps.relax]
+resources = { gpu_share = 25, procs = 1, mem = 16000 }
+```
+
+The VASP run helpers of *httk-workflow-vasp* plan such a share as a one-rank
+GPU run.
+
+Size the manager for it. Shares fill one GPU before the next, and each takes
+its slots from its GPU's domain, spilling to other domains when that runs
+short, so each domain needs at least as many slots as shares fit on one GPU
+(four for 25 % shares). The slots are the allocation's `procs`: with
+`--allocation host` every CPU of the manager is a slot, and its GPU ids come
+only from `CUDA_VISIBLE_DEVICES`; in a Slurm allocation they are the job's
+tasks on the batch host, so request enough of them (`--ntasks-per-node=16` on
+four superchips; `--ntasks-per-node=4` would give one wide slot per domain and
+run only four jobs at once). `--workers` defaults to 1, so give enough workers
+too:
+
+```console
+CUDA_VISIBLE_DEVICES=0,1,2,3 httk run --workspace WORKSPACE --allocation host --workers 16
+```
+
+Then read the manager log: `sharing GPUs ...` names the shared GPUs, and
+`placing by locality on ...` should list each GPU under the domain of its
+superchip, with enough slots in each domain. GPUs listed under `unlocalized`,
+or a `not placing by locality` line, mean the shares get no local CPUs; the
+line says why.
+
+### Sharing GPUs (NVIDIA MPS)
+
+A step that needs only part of a GPU declares `gpu_share`, a percentage of one
+GPU from 1 to 100 (0 or absent means none). A manager with
+`manager.gpu_sharing=mps` runs several such attempts on one GPU at once through
+NVIDIA Multi-Process Service (MPS):
+
+```toml
+[workflow.steps.analyse]
+resources = { gpu_share = 25, procs = 1, mem = 4000 }
+```
+
+```console
+httk workspace set -w WORKSPACE manager.gpu_sharing=mps
+CUDA_VISIBLE_DEVICES=0,1 httk run --workspace WORKSPACE --allocation host --workers 8
+```
+
+GPU sharing has so far been tested only against a stand-in for
+`nvidia-cuda-mps-control`; it still needs acceptance on NVIDIA hardware.
+
+`gpu_share` is declared like any requirement: in `resources` and step
+resources, from the SDK (`resources={"gpu_share": 25}`), from Bash
+(`--resource gpu_share=25`) and in dynamic requirements. It combines with
+`procs`, `mem` and other labels, but a positive `gpu_share` with a positive
+`gpus` or `nodes` is refused. It is a job requirement, never a capacity:
+`--worker-resource gpu_share N` refuses the manager start. Undeclared `procs`
+and `mem` get the fair share as usual, so declare both for dense packing;
+`manager.workers` still bounds how many attempts run. `gpu_share` was an
+ordinary label before: a job whose `job.json` carries a value above 100, or a
+positive one beside `gpus` or `nodes`, is now skipped as unusable, and a
+counted capacity of that name is refused. A job whose stored dynamic
+requirement carries an invalid `gpu_share` (from a hand edit or an older
+store) stays ready and is reported as blocked (`invalid`, below).
+
+The setting `manager.gpu_sharing` is `off` (default) or `mps`; any other
+value refuses the manager start. A manager reads it once when it starts, and
+a launcher may pin it. With `mps`, the manager shares the GPUs of its own
+node in its [allocation](#allocations), and only when:
+
+- the node's GPU ids are known from `CUDA_VISIBLE_DEVICES` (with
+  `--allocation host`, on the batch host of a Slurm allocation, or from an
+  `exec:` probe reporting `gpu_ids` with `gpu_variable`
+  `CUDA_VISIBLE_DEVICES`);
+- `nvidia-cuda-mps-control` is on the manager's `PATH`;
+- the ids resolve to distinct full GPU UUIDs through the CUDA driver (MIG
+  devices are not shared).
+
+Right after its start line, the manager log (`logs/managers/<owner-id>.log`, or
+the `--log-file`) says which: `sharing GPUs 0, 1 of n001 through NVIDIA MPS
+(GPU-..., GPU-...)` when it shares, otherwise one warning
+`manager.gpu_sharing=mps, but this manager does not share GPUs: ...` with the
+reason, such as `nvidia-cuda-mps-control is not on PATH`; it then shares
+nothing. The line describes the GPUs only: a manager that confines its attempts
+logs it too, and its share jobs are reported as `confined`. With the setting
+`off` nothing is logged. Other
+nodes of a multi-node allocation never share. Shares are offered only to
+unconfined attempts (`manager.confine=none`), never under `bwrap`, so not in a
+workspace served through the workspace daemon or with the exchange extension. No
+administrator rights are needed: the manager runs its MPS daemons as its own
+user and never changes the GPU compute mode, so the default mode works
+(`EXCLUSIVE_PROCESS` is not required; without it, processes outside the
+manager can still use the GPU, as for whole GPUs).
+
+Placement follows these rules:
+
+- A share goes on one GPU of the sharing node, together with all of its
+  `procs` and `mem`; the shares on a GPU add up to at most 100. The manager
+  prefers the shared GPU with the least room that fits, then an idle GPU whose
+  daemon still runs, then the first idle GPU in allocation order.
+- A GPU is used whole or shared, never both at once. A `gpus` placement takes
+  only a GPU with no shares and no MPS daemon, so a whole-GPU job waits until
+  the daemon of a GPU whose shares ended has stopped; a `nodes` placement needs
+  a node without MPS daemons.
+- In a Slurm allocation, where a launch step chooses its own GPUs, a node never
+  holds shares and whole-GPU placements at the same time: a whole-GPU
+  placement waits while the node has a share or an MPS daemon, and a share
+  waits while a whole-GPU placement holds GPUs there.
+- A share in a Slurm allocation gets no launch prefix, with or without
+  `manager.launch_template`: its command runs directly in the batch step,
+  without `srun` options or step accounting, and launch arguments have no
+  effect; `manager.bind_cpus` still pins it. On a `host` allocation a
+  `manager.launch_template` applies as to any attempt.
+
+The manager runs one MPS control daemon per shared GPU, started when a share
+first needs the GPU. While it starts, the job stays ready and unclaimed, and
+nothing is charged to it; one daemon starts at a time per node. A daemon stops
+once its GPU has held no share, and no share job of this manager has waited
+for room, for 60 seconds. Each daemon gets a fresh node-local directory
+`/tmp/httk-mps-g<index>-*`, where `<index>` is the GPU's position in the
+node's GPU id list (not its device id); it holds the daemon's `pipe` and `log`
+directories (`control.log`, `server.log`) and `keeper.err`. Nothing goes in
+the workspace, and the directory is removed when the daemon stops cleanly. The
+manager stops its daemons when it exits, and they stop if it is killed.
+
+A share's runner environment holds:
+
+| Variable | Value |
+| --- | --- |
+| `CUDA_VISIBLE_DEVICES` | the full UUID of its GPU, such as `GPU-1a2b3c4d-...` |
+| `CUDA_MPS_PIPE_DIRECTORY`, `CUDA_MPS_LOG_DIRECTORY` | the `pipe` and `log` directories of the GPU's daemon |
+| `CUDA_MPS_ACTIVE_THREAD_PERCENTAGE` | the share, such as `25` |
+
+Its `binding` node has `gpus` 0 and `gpu_share`, and `binding.json` adds the
+GPU id as `gpu_ids`. A code in a container with a private `/tmp` needs the
+pipe directory bound in.
+
+`gpu_share` limits the compute share (streaming multiprocessors) of each CUDA
+process of the attempt: every process gets the full percentage, rounded down
+to the hardware's granularity. The cap is NVIDIA's active thread percentage
+(Volta and newer GPUs); it is an upper bound, not a reservation. Memory is not
+divided. NVIDIA's own mechanism for a memory limit, not exercised by *httk₂*,
+is `CUDA_MPS_PINNED_DEVICE_MEM_LIMIT` set by the step, such as `0=4G` (the
+client sees its GPU as device 0).
+
+GPU health is tracked per GPU:
+
+- a daemon that fails to start, or ends before any share ran on it, makes its
+  GPU `unavailable` for shares; it is tried again after 300 seconds,
+  indefinitely;
+- a server `FAULT`, a daemon that dies under running shares (their GPU work
+  may fail; CUDA processes they start afterwards run without MPS and without
+  the cap), clients that cannot be detached (below) or a server that outlives
+  its daemon make the GPU `quarantined`: neither whole nor shared use until it
+  holds no share, has no daemon and its server is gone. A quarantined GPU also
+  blocks `gpus` and `nodes` jobs that need it.
+
+Ready jobs a manager cannot serve for these reasons are reported under
+`ready_blocked["gpu_sharing"]`, and the first of each reason is logged as a
+warning:
+
+| Reason | Meaning |
+| --- | --- |
+| `off` | `manager.gpu_sharing` is `off`, or no node of the manager shares its GPUs |
+| `no_inventory` | the manager has no node inventory |
+| `confined` | the manager confines its attempts (`manager.confine=bwrap`) |
+| `too_large` | the share with its `procs` and `mem` does not fit the sharing node even when idle |
+| `invalid` | the job's stored dynamic requirement carries an invalid `gpu_share` |
+| `unavailable` | GPU health: the GPUs the job needs are unavailable for shares |
+| `quarantined` | GPU health: the GPUs the job needs are quarantined |
+
+While a manager keeps running, the reason is in its log
+(`not starting jobs that need GPU sharing or healthy GPUs: ...`, with the GPU
+named in the `GPU <id> is unavailable ...` and `GPU <id> is quarantined: ...`
+warnings); `httk job why` does not check `gpu_share` or GPU health.
+
+A manager running until idle does not exit while ready jobs wait for GPU
+health that will change by itself (a retry coming due, a quarantine
+resolving), up to `--idle-timeout` (one hour by default); with a broken MPS
+setup it waits that long. If it then has ready jobs blocked by GPU health,
+`httk run` prints no idle summary but
+
+```text
+stopped: N ready job(s) of this manager's pools did not start for GPU health (REASON); the manager log names the GPUs
+```
+
+and exits with status 2. For the other reasons the idle summary names them,
+such as `GPU sharing off: 1`, and it exits with status 0.
+
+When the manager stops a share (cancellation, `maxtime`, draining, a kill
+after the grace), it first freezes the attempt's processes and detaches their
+CUDA clients with MPS `terminate_client`, then sends the signal. The share's
+GPU work therefore ends before it gets `SIGTERM`; a step that must wind down
+on the GPU uses [`warntime`](#winding-down-before-the-deadline). All GPUs of
+one stop share one 10-second deadline; a client that cannot be detached by
+then, or whose `terminate_client` is refused, quarantines its GPU at once.
+`httk job debug` runs a share job without MPS, as if it declared no `gpu_share`.
+
+Limitations:
+
+- Daemons belong to one manager: managers sharing a node do not coordinate
+  their GPUs, so give independent managers disjoint devices.
+- NVIDIA's limit of 60 client CUDA contexts per GPU (normally one per
+  process, at default settings) is not enforced; a client beyond it fails to
+  create its context.
+- Shares on one GPU are not isolated: a share that crashes or is killed from
+  outside with GPU work outstanding, or that causes a fatal GPU fault, can
+  fail every share on that GPU.
+- If the manager itself is killed, its daemons stop under still-running
+  shares.
+- Shares still running on a faulted GPU are not stopped; it stays quarantined
+  until they end, so give shares a `maxtime`.
+- A crash of both the manager and a daemon's keeper can leave a
+  `/tmp/httk-mps-*` directory behind.
+- Processes a workflow kills itself (supervision checkers, adapters) are not
+  detached first, which can disturb the other shares on that GPU.
+- A batch system's signal to the whole step, such as at the allocation's end,
+  reaches the daemons together with the attempts.
 
 ### Capacities from SLURM
 
@@ -767,8 +1160,8 @@ to the free worker slots (with the default
 [scheduling algorithm](#scheduling-algorithms)). Priority is therefore best-within-window, not
 exact-global: the price of bounded discovery. Eligibility is checked from
 `job.json` and `state.json` before claiming, in this order: pool, capabilities,
-the workflow and its calls installed and built, the installed `requires`, the
-resources, and `mintime` against the drain point. A job that fails a check stays
+the workflow and its calls installed and built, the installed `requires`, GPU
+sharing, the resources, GPU health, and `mintime` against the drain point. A job that fails a check stays
 `ready`, unclaimed and not failed.
 
 A claim is one atomic rename of the job directory into `jobs/owned/<owner-id>/`.

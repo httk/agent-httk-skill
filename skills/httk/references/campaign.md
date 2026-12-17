@@ -89,7 +89,7 @@ for job in new_jobs(ws, "git+https://github.com/httk/workflows-vasp#vasp-relax",
 $ httk workspace set -w default vasp.command=vasp_std
 ```
 
-`vasp.command` names only the program; the launch prefix supplies the parallel start (`srun`, with `manager.launch_mpi` choosing its MPI plugin, or the launcher's `manager.launch_template`).
+`vasp.command` names only the program; the launch prefix supplies the parallel start (`srun`, with `manager.launch_mpi` choosing its MPI plugin and `manager.launch_arguments` adding fixed options, or the launcher's `manager.launch_template`).
 
 Scalar settings are exported into each attempt's environment
 (`vasp.command` → `HTTK_VASP_COMMAND`); a real environment variable is a
@@ -283,7 +283,7 @@ per manager); each manager owns its allotment.
   template's tag so VASP's default applies. GPU launches (GPUs from the Slurm
   binding or the job's `gpus` resource; wrapper `--gpus N`, `0` forces CPU) get
   `NCORE = 1` and `KPAR` at most the irreducible k-points, and warn unless one
-  rank runs per GPU.
+  rank runs per GPU; a `gpu_share` job is planned as a one-rank GPU run.
 - Before submitting a manager, `httk job precheck --workspace WS` reports readiness
   read-only: declared-environment resolution, the workflow and its calls
   installed and built, per-job claimability against live managers, missing
@@ -365,6 +365,61 @@ pins win over both. Installed packages add algorithms through the
 `httk.registry.scheduling` tier; see
 `references/docs/httk-workflow/details/taskmanager.md` (Scheduling) and
 `details/scheduling_algorithm_authoring.md`.
+
+### Sharing GPUs, locality and launch arguments
+
+A step that needs only part of a GPU declares `gpu_share`, a percentage of one
+GPU (1–100; never together with a positive `gpus` or `nodes`, and never a
+`--worker-resource` capacity). A manager with `manager.gpu_sharing=mps` (read
+once at start) runs several shares per GPU through NVIDIA MPS, one control
+daemon per shared GPU, run as the user (no admin rights, no compute-mode
+change); each share's processes see its GPU's UUID and are capped by
+`CUDA_MPS_ACTIVE_THREAD_PERCENTAGE` (compute only; memory is not divided):
+
+```toml
+[workflow.steps.relax]
+resources = { gpu_share = 25, procs = 1, mem = 16000 }
+```
+
+```console
+httk workspace set -w WS manager.gpu_sharing=mps
+httk workspace set -w WS manager.bind_cpus=true    # also places by NUMA locality
+CUDA_VISIBLE_DEVICES=0,1,2,3 httk run -w WS --allocation host --workers 16
+```
+
+Only the manager's own node shares, only unconfined attempts
+(`manager.confine=none`, so not through the workspace daemon), and a GPU is
+used whole or shared, never both. In a Slurm allocation a share runs in the
+batch step without an `srun` prefix. The manager log's `sharing GPUs ...` line
+(or a warning naming why not) confirms it; GPU health (`unavailable`,
+`quarantined`) and other refusals appear under `ready_blocked["gpu_sharing"]`
+and in the log, not in `httk job why`; a run-until-idle manager left with jobs
+blocked by GPU health exits with status 2. *httk-workflow-vasp* plans a share
+as a one-rank GPU run. Declare `procs` and `mem` per job for dense packing.
+
+With `manager.bind_cpus` on at start and several NUMA domains (e.g. Grace
+Hopper superchips), the manager places by locality on its own node: CPU slots
+cut along domains, a GPU attempt's slots in its GPUs' domains, CPU-only work
+kept away from free GPUs. It is a preference that never changes which jobs
+start; `binding.json` gains `cpu_domains`/`gpu_domains`, and the log says
+`placing by locality on HOST: ...` or `not placing by locality on HOST: REASON`.
+Size jobs to fit a domain. Memory is not bound (use `--mem-bind=local` or a
+scheduling algorithm's `numactl` wrapper for strict binding).
+
+`manager.launch_arguments` adds fixed words to the launch prefix: after the
+built-in `srun` step's arguments, or at the `{launch_arguments}` word of a
+`manager.launch_template` (a template without that word refuses a non-empty
+value); the scheduling algorithm's words follow. Do not add a distribution,
+`--nodes` or `--nodelist` (the hostfile places the ranks):
+
+```console
+httk workspace set -w WS manager.launch_arguments='--cpu-bind=cores --mem-bind=local'
+```
+
+GPU sharing and locality have been tested only against stand-ins and emulated
+topologies and still need acceptance on real hardware. See
+`references/docs/httk-workflow/details/taskmanager.md` (Sharing GPUs, Placing
+by locality, its superchip recipe, and Placement and binding).
 
 ## 6. Fetch results home and collect
 
