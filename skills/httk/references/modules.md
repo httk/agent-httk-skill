@@ -44,14 +44,33 @@ Public root names users touch most:
   SIGKILLs the whole group over budget — sacrificing the run, never the
   machine; the standard wrapper for test/CI/build targets in the module
   Makefiles, `HTTK_TEST_MAX_RSS_GB` override).
-- Project anchor: `httk project init|show|import-v1|export|check|repair|manifest|verify|template|seal|unseal`
+- Project anchor: `httk project init|show|import-v1|export|check|repair|manifest|verify|template|seal|unseal|upgrade|rekey|revoke-key`
   (`export` packs a signed redistribution ZIP, `verify ZIP` checks the
-  signer); `httk_project/` directory marks a project root (Ed25519
-  identity/trust).
+  signer); `httk_project/` directory marks a project root (project key pin and
+  trust policy).
+- Signatures (`docs/httk-core/crypto.md`, `sealing.md`): new keys and documents
+  default to the post-quantum composite `mldsa87-ed448-shake256` (ML-DSA-87 +
+  Ed448) where the installed `cryptography`/OpenSSL supports it, else Ed25519
+  with a WARNING. Key text is `<algorithm>:<base64>`. Older documents still
+  verify and are never rebuilt: `httk project upgrade [PATH] [--check]` appends
+  the current keys' signatures as *signature layers* (`httk-layered` framing; the
+  original bytes stay the base). `verify` prints a stderr hint naming
+  `httk project upgrade` when a document can take current signatures; exit `4`
+  means `unverifiable` (an algorithm this installation cannot check).
+  `httk project rekey [--revoke | --complete]` rotates the project key (former
+  keys stay in `key_history`) and then upgrades; `httk project revoke-key KEY`
+  revokes a former key. See `docs/httk-core/projects.md`.
 - Operator identities (per-user, `HTTK_CONFIG_HOME`): `httk setup` creates the
-  default; `httk identity add|list|show|key|default|remove` manages them.
-  `httk identity key [SHORT]` prints just the `ed25519:...` public key (the
-  default identity when omitted) — what a workspace daemon operator authorizes.
+  default; `httk identity add|list|show|key|default|remove` manages identities.
+  Each identity holds a *key ring* with one default key:
+  `httk identity rekey [SHORT] [--algorithm A]` adds a fresh key and makes it the
+  default (old keys stay, trusted and selectable), `use-key SHORT#SELECTOR`
+  moves the default, `add-key SHORT FILE` imports a `.seed`/`.pub` (carry a ring
+  to another machine), `remove-key SHORT#SELECTOR` deletes a non-default key.
+  Selectors: `SHORT`, `SHORT#ALGORITHM`, `SHORT#sha256:HEX`.
+  `httk identity key [SELECTOR] [--all]` prints the `<algorithm>:...` public
+  key (the default identity's default key when omitted) — what a workspace
+  daemon operator authorizes. See `docs/httk-core/identity.md`.
 
 ## httk-atomistic (`httk.atomistic`) — crystal structures
 
@@ -165,6 +184,9 @@ See `campaign.md` for the end-to-end playbook. Summary of the model:
   seal|unseal|verify` (core-owned). A job seal lives
   inside the job directory at `<payload>/.httk-job/seal.json`, so it travels
   wherever the job directory goes (transfer, or `job eject`/`job adopt`).
+  After `httk identity rekey` or `httk project rekey`, run `httk project upgrade`
+  so the new key countersigns existing seals and release records as layers
+  (see "Signature layers and `httk project upgrade`" in that file).
 - `push [SRC] DST` (all `ready` jobs) and `pull SRC [DST]` (all
   `succeeded` jobs) are the everyday transfer verbs; `job move [--job JOB]
   [--state S] [--step STEP] [--tree] SRC DST` is the general form between

@@ -14,12 +14,17 @@ top of the anchor without making the anchor depend on them.
 ## The command line
 
 The core-owned `httk project` command describes and redistributes the anchor
-with `init`, `show`, `import-v1`, `export`, and `verify`:
+with `init`, `show`, `rekey`, `revoke-key`, `set-signature-policy`, `upgrade`,
+`import-v1`, `export`, and `verify`:
 
 ```console
-httk project init [--description TEXT] PATH...
+httk project init [--description TEXT] [--algorithm ALGORITHM] PATH...
 httk project init --name NAME --description TEXT PATH
 httk project show [PATH...]
+httk project rekey [PROJECT] [--algorithm ALGORITHM] [--revoke | --complete]
+httk project revoke-key KEY [--project PROJECT]
+httk project upgrade [PATH] [--check] [--trusted-key KEY ...] [--json]
+httk project set-signature-policy ALGORITHM... [--project PROJECT]
 httk project show --json PATH...
 httk project import-v1 PATH...
 httk project import-v1 --source DIR --name NAME PATH
@@ -30,26 +35,79 @@ httk project verify [--expect-key FINGERPRINT] [--trusted-key KEY ...] ZIP...
 `init` makes each `PATH` a project. At least one path is required. `--name`
 is available when initializing one path and defaults to its directory name;
 `--description` defaults to an empty string. It refuses an existing project and creates
-`httk_project/project.json`, the project's Ed25519 key under
-`httk_project/keys/`, and `httk_project/remotes/`. It creates no workflow
+`httk_project/project.json`, the project's signing key under
+`httk_project/keys/`, and `httk_project/remotes/`. The key is
+`mldsa87-ed448-shake256` where this installation supports it, otherwise Ed25519
+with a warning; `--algorithm` chooses explicitly (see {doc}`crypto`). It creates no workflow
 workspace. To populate a new project from a plugin or an explicit template,
 use `httk project init --template`; see the Project templates section below.
 
 `show` describes the nearest project when no path is supplied, or each named
-project. Human output is target-delimited and `--json` always emits an array.
+project, including its key's algorithm, the accepted signature algorithms, its
+`key_history` and any *orphan seed* (a `keys/project~<fpr16>.seed` that matches
+neither the pin nor a history key, which an interrupted rekey leaves; it is
+harmless). It also lists each *rotation marker*
+`keys/project~<fpr16>.rotated.seed` (see {ref}`project-rekey`): one for the
+current pin is *dangling* — a rekey claimed the pin and has not written its pin
+(it is running, or was interrupted) — and names its pending seed; `httk project
+repair` reports a dangling marker as a warning. Its `seed_present` says whether a seed matching
+the pin exists. Human
+output is target-delimited and `--json` always emits an array.
 `import-v1` imports each legacy v1 project in
 `PATH/ht.project` by default; `--source DIR` selects another v1 directory.
 
 `export` packages the nearest project tree into a signed redistribution ZIP,
-excluding the private key, and signs it with the project's Ed25519 key.
+excluding every `httk_project/keys/*.seed` (rotation markers included), and
+signs it with the project's current key — the seed that matches the pinned
+`public_key`, of any supported algorithm — as `httk-export` version 3. It
+refuses while no seed matches the pin, while `keys/project.pub` is not the
+project's original key (the first `key_history` key, or the pin when there is
+no history), and while an identity's key ring also holds the project key (see
+{ref}`one key, one designation <signer-designations>`); `verify_export`
+checks the same of a bundled `project.pub`. Each file is read once, and exactly those
+bytes are checked against the known private keys — the project's and the
+operator's identity keys (also seed-file text with other surrounding or
+embedded whitespace) — hashed and archived. The signing seed is read through
+protected, no-follow descriptors and must derive the pinned key. Every other
+`keys/*.seed` but valid rotation markers (whose content is exactly the
+canonical `{key, status}` object of a public key; a marker-named file holding
+anything else is private material), any v1 private key, and every file of the
+identity key store `keys_home()` (legacy slots, key-ring pairs, `removed-*`
+files and anything else stored there; see {doc}`identity`) is read once the
+same way, bounded to 64 KiB. The guard compares *decoded secrets*: every
+private file registers each secret its bytes may spell — the bytes themselves,
+stripped and without whitespace, their base64 decoding, the secret of the
+private-key text they hold (bare or tagged), the base64 decoding of the part
+after the last `:` of tagged text whatever its tag, and the two components of
+any composite-sized candidate (the 32-byte ML-DSA seed and the 57-byte Ed448
+key) — and every exported file is refused when one of the same candidates of
+its own bytes is in that inventory, so a secret is recognized in any of these
+representations whichever one the inventory learnt it from. All of it comes
+from that one read. Only provable public metadata of the store is skipped: a `.pub` file
+whose content is one public key (an Ed25519 one only when the file is named
+for its fingerprint, or is the legacy slot's key — derived from its seed, or,
+with no seed beside it, any key the file parses as — since a bare Ed25519 key
+is spelled like a seed), `legacy-identity.pub` (the version 1 public key
+`httk identity import-v1` copies), a pointer file holding one fingerprint, an
+empty file, and the dot-temporaries of an interrupted replacement of either; a
+renamed seed backup, even one named `.pub`, is private. An empty file never
+contributes a candidate; a seed whose contents do not parse still contributes
+its candidates, while a symlinked, special, hard-linked,
+foreign-owned or unreadable key file makes the export refuse. The output path
+may be neither inside the project's `httk_project` directory nor inside the
+identity key store, nor an existing file that is one of their files. Version 2 exports (Ed25519)
+still verify.
 `httk project verify` given ZIP targets (a `.zip` suffix in any case, or an
 existing file with ZIP content) checks each ZIP and prints the signer's public
-key and fingerprint; ZIPs cannot be mixed with project targets.
+key, algorithm and fingerprint, exiting `4` when the files check out but the
+signature's algorithm cannot be checked here; ZIPs cannot be mixed with
+project targets.
 `--expect-key` requires a specific signer fingerprint or public key and
 `--trusted-key` (repeatable) supplies fingerprints or public keys to trust.
 Without a ZIP target, `verify` checks the seal of the given project directory
 (default: the nearest project) or, with `--manifest`, its manifest (see
-{doc}`sealing`); an option of another mode is a usage error. The programmatic
+{doc}`sealing`), either of which may carry signature layers
+({ref}`signature-layers`); an option of another mode is a usage error. The programmatic
 equivalents are `export_project` and `verify_export` in `httk.core.project`.
 An export records a digest of the project tree; *httk-core* releases after 2.1.2
 frame each file in that digest by the SHA-256 of its content, so an export made
@@ -82,8 +140,19 @@ member only teaches core how to treat its own subtree. Three pieces cooperate:
   (from `httk.core`) records a lazy `"module:callable"` reference that resolves
   to an object implementing `ProjectMemberHandler` — the methods core drives:
   `manifest_exclusions`, `guard`, `seal_digest`, `verify`, `repair`, and the
-  optional `scan_project` and `adopt`. (A member seals through its own module; core only
-  records the resulting digest.)
+  optional `scan_project` and `adopt`. Further optional capabilities are
+  protocols of their own, so a handler without them still satisfies
+  `ProjectMemberHandler`: `ProjectMemberSealFile` (`seal_file`), and the
+  upgrade capabilities `ProjectMemberUpgrade` (`plan_upgrade`,
+  `apply_upgrade`), `ProjectMemberRoot` (`standalone_member_root`) and
+  `ProjectMemberDiscovery` (`discover_member_roots`, which lets `httk project
+  upgrade` report a member of the kind below the project that was never
+  registered) of `httk.core.project.upgrade` (see {ref}`project-upgrade`). (A member seals
+  through its own module; core only records the resulting digests, which it
+  computes itself from the file `seal_file` names — a version 2 project seal
+  needs it. The digests are of the seal's *base* bytes, so a signature layer
+  added to a member seal later never changes what the project seal recorded;
+  see {ref}`signature-layers`.)
 - **A project records its members.** `register_project_member(project_root,
   path, kind, *, name=None)` writes `httk_project/members.json`, mapping a
   subtree path to its kind and an optional recorded `name` (member names, when
@@ -379,8 +448,8 @@ metadata = initialize_project("campaign", name="My campaign")
 metadata = import_v1_project("campaign", name="My campaign")
 ```
 
-`initialize_project` creates only the anchor, its `project.json`, its Ed25519
-key, and its `remotes/` directory. `import_v1_project` reads the v1
+`initialize_project` creates only the anchor, its `project.json`, its signing
+key (`algorithm=` as for the command), and its `remotes/` directory. `import_v1_project` reads the v1
 `ht.project/config`, copies its public-key files into
 `httk_project/keys/legacy-public/`, records the source, and makes readable
 legacy keys trusted. It also creates the new project's own key and pins it in
@@ -405,7 +474,7 @@ legacy keys as trusted, and creates `/path/to/project/httk_project/`.
 
 ## Identity keys, pinning, and trust
 
-A project owns one Ed25519 signing key. Its public half is recorded in
+A project owns one signing key. Its public half is recorded in
 `httk_project/project.json` as `public_key` and is the trust anchor against
 which a signed manifest is checked; verification does not trust a key merely
 because a manifest carries it in its own header.
@@ -426,8 +495,139 @@ from httk.core.project import (
 `pinned_project_key(metadata)` reads the project's own pin, while
 `trusted_project_keys(metadata)` returns it together with adopted keys.
 
-Public keys are recorded as `ed25519:BASE64`.
+Public keys are recorded as `<algorithm>:BASE64`, such as `ed25519:BASE64`.
 `format_public_key`, `parse_public_key`, `canonical_public_key`, and
-`read_public_key_file` convert between that spelling, raw 32-byte keys, and
-`*.pub` files. `project_public_key_path(root)` returns the path to the
-project's public key.
+`read_public_key_file` convert between that spelling, raw keys, and `*.pub`
+files. `project_public_key_path(root)` returns the path to the project's public
+key.
+
+### Key lineage
+
+A rekey keeps the project's earlier keys in `project.json` as `key_history`, a
+list of `{key, status, until}` entries in rotation order (`status` is `former`
+or `revoked`; `until` is the UTC time the key stopped being the pin), written
+only by `httk project rekey`. `project_key_history(metadata)` reads it
+strictly. The project's *continuity set*, `project_continuity_keys(metadata)`,
+is the pin plus every `former` key: the keys whose signatures the project's
+current key continues (see {ref}`project-upgrade`). `trusted_project_keys`
+returns the continuity set and `trusted_keys`, without any revoked key:
+`revoked_project_keys(metadata)` are never trust anchors, even when
+`trusted_keys` lists one or `--trusted-key` names one, and `trust_project_key`
+refuses them. Neither `trusted_keys`, an explicit anchor nor the possession of
+a seed ever makes a key part of the continuity set.
+
+(project-rekey)=
+### Rotating the project key
+
+`httk project rekey` (`rekey_project`) rotates the project key without
+rewriting any document. `keys/project.pub` keeps the project's *original*
+public key forever, so every document that covered it stays valid. The steps:
+
+1. Preflight: the project must pin a key, its signature policy must accept the
+   new key's algorithm, and the project seal and the project manifest, when
+   present, must be able to take the new key's layer (`valid_trusted` at
+   signature level; a changed tree does not block a rekey, and stays visible at
+   verify time).
+2. The new seed is created exclusively as `keys/project~<fpr16>.seed` (the
+   first 16 hex digits of the new key's fingerprint), 0600 and fsynced,
+   through no-follow descriptors: a symlinked `httk_project` or `keys`
+   directory is refused. No `.pub` file is written. The released manifest
+   exclusion `keys/*.seed` already covers the new seed.
+3. The old pin is *claimed*: the rotation marker
+   `keys/project~<fpr16 of the old key>.rotated.seed`, recording the new key
+   and the old key's new status, is created exclusively and fsynced. Of two
+   rekeys from the same pin — a routine rotation racing a `--revoke`, say —
+   exactly one claims it; the other refuses with "project key changed
+   concurrently; rerun", leaving only its seed as an orphan. The marker ends in
+   `.seed` so that the exclusions of released manifests and version 1 seals,
+   and every export, already leave it out.
+4. One atomic `project.json` write pins the new key and appends the old one to
+   `key_history` as `former`; the marker is then removed.
+5. `httk project upgrade` runs, adding the new key's signature layer to every
+   document the project continues.
+
+The marker is no lock: nothing waits on it, and a rekey that finds it never
+blocks but refuses. A crash before step 3 leaves an orphan seed, which is
+harmless and which `httk project show` lists. A crash between steps 3 and 4
+leaves a *dangling* marker for the current pin, which `httk project show` and
+`httk project repair` report. A marker cannot tell an interrupted rekey from
+one still running, so every ordinary `httk project rekey` — with or without
+`--revoke` — refuses while it is there, naming both remedies:
+
+- `httk project rekey --complete` (`rekey_project(complete=True)`) completes
+  it. It validates the pending key as a fresh one is validated — it must be
+  neither the current pin nor a `former` or `revoked` key of `key_history` (the
+  resulting history must be valid; otherwise the remedy is to delete the
+  marker and rerun the rekey), its seed must be here and hold it, its
+  algorithm must run here, the project's current signature policy must accept
+  it, and the preflight runs again — writes the pin the marker records, with
+  the old key's status the marker records, and only then prints `completed the
+  interrupted rekey to <fingerprint> (<algorithm>)`. An `--algorithm` other than the pending key's refuses, and
+  `--complete` never combines with `--revoke` (complete, then revoke the key
+  with `httk project revoke-key`). **Run it only while no other rekey of the
+  project is running**: it trusts the marker it finds, and an interleaving with a
+  live rekey can lose a later update of `project.json`.
+- Or delete the marker and the seed it names, and rerun the rekey. A marker
+  that names a key of the project's own lineage (its pin, a `former` or a
+  `revoked` key) is deleted alone: that seed must be kept, and the refusal,
+  `httk project show` and `httk project repair` say so. While the pin or
+  `key_history` cannot be read, the lineage is unknown and any seed may hold
+  one of its keys: the advice is then to delete only the marker and run
+  `httk project repair`.
+
+A rekey whose own claim an explicit completion finished meanwhile finds the pin
+already its new key, with the old key recorded with the same status, and
+reports success. A crash between step 4's pin write and the marker's removal
+leaves a *stale* marker for a key already in `key_history`: it claims nothing
+and is harmless, and the next `httk project rekey` (with or without
+`--complete`) or `httk project repair` removes it (repair reports it as the
+`stale_rotation_markers` check). A crash after step 4 is finished by rerunning `httk project
+upgrade`, and meanwhile the former key is still an anchor, so nothing loses
+trust. The signing seed is whichever seed matches the pin:
+`keys/project~<fpr16>.seed`, or the original `keys/project.seed`. A project
+whose `project.json` pins no key is refused: pinning is an explicit act, so
+adopt the key with `httk project repair` (or `pin_project_key`) first. `httk
+project repair` adopts `keys/project.pub` as the pin only while `key_history`
+is empty; a rekeyed project that lost its pin is reported as an error, never
+repaired by guessing, and nothing signs as that project — no seal, manifest,
+export or rekey — until its `public_key` is restored by hand: its
+`keys/project.seed` may hold a retired key.
+
+Every writer of `project.json` rereads it and rechecks the pin immediately
+before its one atomic write, but there are no locks: two writers racing through
+that last window may lose one update (an accepted limitation, like a concurrent
+`append_layer`); `httk project show` shows the outcome.
+
+**Compromise.** `--revoke` records the old key as `revoked` instead and drops it
+from `trusted_keys`. It is then neither a trust anchor nor continuity, so the
+upgrade layers only documents that carry another trusted signature from the
+continuity set (an older `former` key, say). Documents trusted only through the
+revoked key are listed as having lost trust, with the remedy: review them, then
+re-create them (`httk project unseal` and `httk project seal`, or a new
+`httk project manifest`). No later upgrade, anchor or `--trusted-key` can
+restore them. The command then exits `1`. A `--revoke` that loses the race
+against another rekey from the same pin refuses with "project key changed
+concurrently; rerun": the key meant for revocation is then, or will become,
+`former`, and the refusal names the remedy below.
+
+**Revoking a former key.** `httk project revoke-key KEY|sha256:FINGERPRINT|FILE.pub`
+(`revoke_project_key(root, key)`) revokes a key that is already `former` —
+rotated away routinely, or by a rekey that won the race against a `--revoke`:
+one atomic `project.json` write, after rereading it and rechecking that the pin
+and the history did not change, sets the entry's status to `revoked` and its
+`until` to now, and drops the key from `trusted_keys` (a project without
+that member keeps it absent). It refuses the current
+pin (revoke it with `httk project rekey --revoke`, which rotates it first) and
+any key the history does not hold; a key already revoked is left as it is. It
+then reports every document as `httk project upgrade --check` does, and exits
+`1` when some document trusted only through the revoked key lost trust.
+
+### Accepted signature algorithms
+
+`httk project set-signature-policy ALGORITHM...` (`set_signature_policy`)
+records the `accepted_signature_algorithms` member of `project.json`: only
+signers whose algorithm it lists count as trusted, which protects against
+downgrades to an older algorithm. Without the member every algorithm is
+accepted. The project's own key must use an accepted algorithm; rotate it
+first, and set the policy once `httk project upgrade` has added the new key's
+layers. `accepted_signature_algorithms(metadata)` reads the member.

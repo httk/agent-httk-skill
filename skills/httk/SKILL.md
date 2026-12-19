@@ -173,8 +173,11 @@ a remote only when transport to another machine is needed. For the full
 remote/HPC path (`kappa:runs` colon workspaces, `push`/`pull`/`job move`, `campaign`
 partitioning, Python `new_jobs` streaming, `collect --into` a store), follow
 `references/campaign.md`. For the confined `mount-daemon` workflow, including
-identity keys and exchange-directory job eject/adopt, see
-`references/workspace-daemon.md`.
+identity keys, daemon key rotation and exchange-directory job eject/adopt, see
+`references/workspace-daemon.md`. For signing keys (identity key rings,
+`httk identity rekey`, `httk project rekey`) and bringing older signed
+documents to current signatures (`httk project upgrade`), see
+`references/modules.md` (httk-core).
 
 ## Working at scale: script it, don't chain it
 

@@ -58,6 +58,13 @@ store.close()
   intact, mutators refuse) for reporting alongside a live writer. Key
   convention: an intrinsic identity key (e.g. `run:<source_id>`) plus binding
   keys aliased onto the same id when other sources dedup onto that row.
+  Sign with `signers=` key refs: `["identity"]` (the default identity's default
+  key), `identity:SELECTOR`, `project` (the project key found from
+  `project_root=`) or a seed path; every ref must resolve (else
+  `IdLedgerSignerError`) and is rechecked before each segment is signed.
+  `keys=` takes already-resolved keys instead (not combinable with `signers=`).
+  Never read seed files or call crypto primitives yourself — see
+  `docs/httk-store/details/db-revisions.md`.
 - Alternatives: `store.save(obj, alternative_of=<main id>, alternative_kind=…)`
   saves a named sibling representation (a `conventional`/`primitive` cell beside
   the main) sharing the main's `id`, with its own lineage and composite ids

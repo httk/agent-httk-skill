@@ -29,9 +29,19 @@ httk setup --name 'Your Name' --email you@example.org
 httk identity key
 ```
 
-`httk identity list` shows identities, `httk identity show [SHORT]` details one,
-and `httk identity default SHORT` selects one. `httk setup` is idempotent. If
+`httk identity key` prints the full `<algorithm>:<base64>` public key
+(`mldsa87-ed448-shake256:...` by default where supported, else `ed25519:...`);
+hand over the whole string, prefix included. `httk identity list` shows
+identities, `httk identity show [SHORT]` details one and its key ring, and
+`httk identity default SHORT` selects one. `httk setup` is idempotent. If
 `httk identity key` reports no identity or key, finish identity setup first.
+
+After `httk identity rekey`, the old key stays in the ring and nothing needs
+handing over again while the daemon's `key_rotation` is on (the default): before
+its next signed command the client rotates the daemon's authorization from the
+old key to the new default, guided by `accepted_keys` in `daemon.json`. It
+fails fast, naming the fingerprint to authorize, when no key of the ring is
+accepted. A key chosen with `--operator SHORT#SELECTOR` is never rotated to.
 
 ## Destination operator
 
@@ -65,7 +75,7 @@ httk launcher add --kind slurm --global small \
 httk launcher set small --add confine.readonly_paths=/software
 httk daemon init /proj/campaign/workspace \
   --add launchers=small \
-  --add authorized_keys=ed25519:CLIENT_PUBLIC_KEY
+  --add authorized_keys=ALGORITHM:CLIENT_PUBLIC_KEY
 httk daemon check /proj/campaign/workspace
 httk daemon run /proj/campaign/workspace
 ```
@@ -98,7 +108,17 @@ read it live). A running daemon notices the activation at its next poll, stops,
 and `daemon run` (a supervisor around the sandboxed service) starts it again on
 the new snapshot; queued and running managers are Slurm jobs in the ledger and
 are followed after the restart. Restarting `run` applies an httk upgrade. Queued
-and running jobs keep their frozen snapshot. The daemon's stdout shows a
+and running jobs keep their frozen snapshot.
+
+Key rotation: `key_rotation` (default `true`) lets an authorized client move its
+authorization to a successor key; the daemon records a *succession* OLD → NEW
+and keeps OLD retired while it stays listed. `key_rotation=false` refuses new
+rotations but keeps honouring recorded ones. The operator can declare one
+(`httk daemon succession add OLD NEW WORKSPACE`) or undo one, e.g. after a
+suspected forgery of the old key (`httk daemon succession clear OLD WORKSPACE`,
+then `httk manager cancel` for the managers it names; rerun an interrupted
+clear until it completes — `daemon show` lists pending clearings). See "Key
+rotation" in [`workspace_daemon.md`](docs/httk-workflow/details/workspace_daemon.md). The daemon's stdout shows a
 `daemon_managers starting= queued= running= unknown= completed= failed=
 cancelled=` line whenever the counts change. A change of the fixed connection
 (workspace, cluster) needs a new enrollment.
