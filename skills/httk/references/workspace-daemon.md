@@ -36,12 +36,27 @@ identities, `httk identity show [SHORT]` details one and its key ring, and
 `httk identity default SHORT` selects one. `httk setup` is idempotent. If
 `httk identity key` reports no identity or key, finish identity setup first.
 
-After `httk identity rekey`, the old key stays in the ring and nothing needs
-handing over again while the daemon's `key_rotation` is on (the default): before
-its next signed command the client rotates the daemon's authorization from the
-old key to the new default, guided by `accepted_keys` in `daemon.json`. It
-fails fast, naming the fingerprint to authorize, when no key of the ring is
-accepted. A key chosen with `--operator SHORT#SELECTOR` is never rotated to.
+The daemon accepts exactly the keys in its `authorized_keys`, and a job,
+manager or command belongs to the exact key that signed it (ownership never
+moves). The client signs with the identity's default key, or the key
+`--operator SHORT#SELECTOR` names, and checks it against `accepted_keys` in
+`daemon.json` before sending: an unaccepted key fails at once, naming the
+fingerprint to ask the operator to authorize (and any ring key the daemon still
+accepts). It never falls back to another ring key by itself; there is no
+automatic key rotation.
+
+Changing your key (`httk identity rekey`, or `httk identity use-key
+SHORT#SELECTOR`) is a manual, rare procedure: first make sure no
+daemon-controlled job or manager is still owned by the old key (let them
+finish, collect or take back results); then change the key; then give the new
+`httk identity key` text to every daemon operator you use, who adds it
+(`httk daemon set WORKSPACE --add authorized_keys=KEY`, `httk daemon reload
+WORKSPACE`) and can later remove the old one (`--remove
+authorized_keys=OLD_KEY`). Anything the old key still owns needs
+`--operator SHORT#sha256:FINGERPRINT` (the old key stays in the ring; `httk
+identity show` lists it) while the daemon still lists it. See "Changing a
+client key" in
+[`workspace_daemon.md`](docs/httk-workflow/details/workspace_daemon.md).
 
 ## Destination operator
 
@@ -110,15 +125,10 @@ the new snapshot; queued and running managers are Slurm jobs in the ledger and
 are followed after the restart. Restarting `run` applies an httk upgrade. Queued
 and running jobs keep their frozen snapshot.
 
-Key rotation: `key_rotation` (default `true`) lets an authorized client move its
-authorization to a successor key; the daemon records a *succession* OLD → NEW
-and keeps OLD retired while it stays listed. `key_rotation=false` refuses new
-rotations but keeps honouring recorded ones. The operator can declare one
-(`httk daemon succession add OLD NEW WORKSPACE`) or undo one, e.g. after a
-suspected forgery of the old key (`httk daemon succession clear OLD WORKSPACE`,
-then `httk manager cancel` for the managers it names; rerun an interrupted
-clear until it completes — `daemon show` lists pending clearings). See "Key
-rotation" in [`workspace_daemon.md`](docs/httk-workflow/details/workspace_daemon.md). The daemon's stdout shows a
+Client key changes are operator edits of `authorized_keys` (see Client
+identity above): add the client's new key with `daemon set --add`, reload, and
+remove the old key once nothing it owns remains. There are no key successions
+and no `key_rotation` setting. The daemon's stdout shows a
 `daemon_managers starting= queued= running= unknown= completed= failed=
 cancelled=` line whenever the counts change. A change of the fixed connection
 (workspace, cluster) needs a new enrollment.
@@ -157,8 +167,10 @@ shorter); longer is refused as `time_limit_exceeded`. The response and the
 `managers.json` row carry the effective `time_limit`. Nodes and ranks always
 come from the approved launcher.
 
-`daemon.json` (format 3) lists each approved configuration as `{digest,
-settings}`; `settings` publishes only `manager.workers`, `slurm.partition`,
+`daemon.json` (format 4; clients also read 3) lists the `signature_algorithms`
+the daemon verifies, the `accepted_keys` (`sha256:` fingerprints of
+`authorized_keys`; a format 3 document has none, and the daemon decides) and
+each approved configuration as `{digest, settings}`; `settings` publishes only `manager.workers`, `slurm.partition`,
 `slurm.nodes`, `slurm.ntasks`, `slurm.ntasks_per_node`, `slurm.cpus_per_task`,
 `slurm.mem`, `slurm.gres`, `slurm.time_limit` and `slurm.time_limit_max`
 (durations canonical `[D-]HH:MM:SS`, max resolved to its default). Prelude,
@@ -243,6 +255,23 @@ The built-in Slurm prefix is `env SLURM_HOSTFILE=<nodefile> srun [--mpi=M]
 adds `--mpi=<plugin>` (ignored with a template) and `manager.launch_arguments`
 adds fixed words after the step's arguments; Intel MPI needs `pmi2`:
 `httk launcher set small manager.launch_mpi=pmi2`, then `httk daemon reload WS` (a running `daemon run` restarts on it).
+
+GPUs: a confined rank sees the GPUs it would see unconfined. It keeps the GPU
+visibility variables its launcher set for it (`CUDA_VISIBLE_DEVICES`,
+`ROCR_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ZE_AFFINITY_MASK`,
+`GPU_DEVICE_ORDINAL`), so `srun`'s per-rank masks survive; the attempt's own
+values never reach the ranks. Consequently `confine.environment.<NAME>` refuses
+these names, and a runner that narrows GPUs by exporting one before
+`$HTTK_WORKFLOW_LAUNCH` loses it (accepted limitation): narrow in the launched
+argv instead, `$HTTK_WORKFLOW_LAUNCH env CUDA_VISIBLE_DEVICES=0 ./program`. An
+attempt given zero GPUs on a GPU node (for example a worker started with
+`--worker-resource gpus 0`) has the node's GPUs hidden (Level Zero excepted)
+and its Slurm steps ask for `--gres=none`. A `manager.launch_template` that
+forwards to other or several nodes must set or clear GPU visibility on each
+target itself, as `srun` does per task. These variables are not an access
+boundary; `confine.devices` and the scheduler's device cgroups are. See "Rank
+sandboxes" in
+[`workspace_daemon.md`](docs/httk-workflow/details/workspace_daemon.md#rank-sandboxes).
 
 `manager.confine.block_mpi_spawn` (under `manager.confine=bwrap`) is `on`
 (default), `auto` or `off`. With `on`, the rank helper keeps Slurm's `PMI_FD`,

@@ -235,7 +235,8 @@ widgets, static publishing, Starlette ASGI runtime — used by httk.org);
 `httk.serve.optimade` (a generic OPTIMADE v1.3 protocol server fed by
 `EntryProvider`s); `httk.serve.http` (contract-driven JSON APIs, anonymous
 bearer sessions, webhooks, one untrusted-input boundary); `httk.serve.dsp`
-(DSP/DCAT-AP catalogues with a protected data plane). The read-only *client* of remote OPTIMADE APIs,
+(DSP/DCAT-AP catalogues with a protected data plane; authenticated providers
+share state across uvicorn workers through a `DspStateManager`). The read-only *client* of remote OPTIMADE APIs,
 `OptimadeStore`, lives in `httk.store.optimade` (see `data-serving.md`).
 
 ## Starting new things

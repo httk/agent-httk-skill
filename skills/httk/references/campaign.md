@@ -229,6 +229,9 @@ claimed there; the idle summary reports it under resources. With the example
 manager, `relax` runs alone and up to two `analyse` jobs run concurrently.
 Inside SLURM, the manager derives `procs` (= `SLURM_NTASKS`), `gpus`, `nodes`,
 and `mem` unless given; the local adapter injects host `procs`/`mem`.
+`--worker-resource gpus 0` on a GPU node means its attempts see no GPUs (the
+CUDA/ROCR variables are set empty; Level Zero cannot hide them), also inside a
+Slurm GPU job, whose steps then ask for `--gres=none`.
 `--count N` starts N managers (auto-detected capacities split, explicit pairs
 per manager); each manager owns its allotment.
 

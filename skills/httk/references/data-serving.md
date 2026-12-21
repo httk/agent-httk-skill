@@ -294,6 +294,47 @@ protected datasets, catalogue paging and bounded callbacks. Snapshot docs:
 `references/docs/httk-serve/http/` (`sessions.md`, `webhooks.md`,
 `untrusted_input.md`) and `references/docs/httk-serve/dsp.md`.
 
+Deploying a DSP provider (`dsp.md`, "Deploying"): all negotiation/transfer
+state sits behind a `DspStateHandler` (`DspProvider(state=...)`). A provider
+with an authenticator defaults to `MultiprocessMemoryStateHandler`, state held
+by one `DspStateManager` process that every uvicorn worker shares (uvicorn
+≥0.50; Gunicorn unsupported). Run the server inside the manager and build each
+worker's app in a factory; create an agreement store in the parent first:
+
+```python
+SqlStore(Backend.sqlite("agreements.sqlite"), entry_records={DspAgreementEntry: DspAgreementRecord})
+with DspStateManager():
+    uvicorn.run("my.app:create_app", factory=True, workers=4)
+# create_app(): key = MultiprocessMemoryStateHandler.from_environment().shared_secret("anonymous-sessions")
+#   sessions = AnonymousSessions(key=key)
+#   DspProvider(config, store=store, authenticator=sessions, agreement_store=SqlStore(...same file...))
+```
+
+- The `create_dsp_app` lifespan connects the handler, so it must run: keep
+  uvicorn's lifespan on and compose with `compose_asgi_apps`, not a
+  Starlette/FastAPI `Mount`.
+- Startup guards stop the whole server on a setup that cannot work (no
+  manager, unreadable shared secret, `SingleProcessMemoryStateHandler` inside
+  a manager, an `AnonymousSessions` drawing its own key, a manager already
+  serving another `service_id`: one authenticated provider per server and
+  manager). After a failed startup, multi-worker uvicorn exits 0 (a single
+  process 3). A dying manager also stops the server, with status 0, so have
+  the service manager restart on every exit (systemd `Restart=always`).
+- The shared session key lives only as long as the manager; to keep sessions
+  across restarts, pass your own key (≥32 bytes) to `AnonymousSessions` in
+  every worker.
+- `agreement_store=` (an *httk-store* store of the `DspAgreementEntry`
+  family) keeps finalized agreements of parties that never expire across
+  restarts; anonymous-session agreements are never stored. Without it, a full
+  restart invalidates every agreement.
+- One process, or a provider driven as a library without the app lifespan:
+  pass `state=SingleProcessMemoryStateHandler()` (and close it yourself).
+- A consumer message arriving while a provider callback for its process is in
+  flight waits up to `pending_callback_wait_seconds` (2 s) and is then
+  answered `429 service-unavailable` with `Retry-After: 1`; retry it.
+- Callback limits are per worker (effective bound × workers); process limits
+  are shared.
+
 ## httk-serve: websites
 
 `httk.serve.web` (`from httk.serve.web import publish, serve,

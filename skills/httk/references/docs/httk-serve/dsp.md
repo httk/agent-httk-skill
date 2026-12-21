@@ -113,13 +113,18 @@ at `POST <DSP root>/session`, which `create_dsp_app` serves through its
 `endpoints` argument:
 
 ```python
-from httk.serve.dsp import DspProvider, create_dsp_app
+from httk.serve.dsp import DspProvider, MultiprocessMemoryStateHandler, create_dsp_app
 from httk.serve.http import AnonymousSessions, create_anonymous_session_app
 
-sessions = AnonymousSessions()
+key = MultiprocessMemoryStateHandler.from_environment().shared_secret("anonymous-sessions")
+sessions = AnonymousSessions(key=key)
 provider = DspProvider(config, store=store, authenticator=sessions)
 app = create_dsp_app(provider, endpoints={"session": create_anonymous_session_app(sessions)})
 ```
+
+Each worker process of the server builds this application; see
+[Deploying](#deploying) for the state handler, the session key and the
+agreement store.
 
 Each `endpoints` key is one route-relative path segment below the DSP root
 (not `.well-known`, not the DSP version, without `/` or control characters),
@@ -203,6 +208,37 @@ publication source without any dataset counts as having withdrawn them all.
 Rejected state transitions raise `TransitionRejected` inside the state
 repository and answer `400 invalid-transition` over HTTP.
 
+The provider commits each of its callbacks (an offer, the agreement, the
+finalization, a start, a suspension, a termination) only once the consumer
+has acknowledged it, so a consumer that sends its next message right after
+acknowledging (its verification after the `ContractAgreementMessage`, its
+completion after the `TransferStartMessage`) may find the callback not yet
+committed. Such a message waits, in the worker that received it, until the
+callback is committed or has failed, trying its step again with pauses
+growing from 10 ms to 200 ms, and is then answered as it would have been after
+it. A failed callback usually leaves the process out of sync or terminated,
+so the message is then an invalid transition, `400`; a consumer termination
+is still accepted on an out-of-sync process, and one that finds the process
+terminated once it has waited succeeds, as a repeated termination. Before
+each try the party's expiry is checked again against the provider's clock: a
+party that expired meanwhile gets the authenticator's challenge, as an expired
+party does. If the provider's clock and the authenticator's disagree, that
+challenge may give a misleading reason, such as an invalid rather than an
+expired token; a failing provider clock is logged and skips the check for
+that try. A message whose process still has a callback in flight after
+`pending_callback_wait_seconds` (2 s by default; `0` waits not at all) answers
+the retryable `429 service-unavailable` with `Retry-After: 1`, as does, at
+once, a second message for a process that already has one waiting, or a
+message of a party that already has `pending_callback_waiters_per_party` (16)
+waiting in that worker. An agreement verification and a resume can wait
+twice: before their checks of the agreement and the catalogue, which they
+then make again, and to commit. This covers every consumer message to an
+existing process: counter-request, `ACCEPTED` event, agreement verification
+and termination of a negotiation; resume, suspension, completion and
+termination of a transfer. Keep the bound well below the callback timeout
+(20 s for the default sender), so that a consumer that sends its next message
+before it answers the callback is refused in time to answer it.
+
 An identical repeated transfer request (same party, `consumerPid`, agreement,
 callback and format) answers `201` with the transfer's current state. With
 automatic progression it also repeats the provider's start, which the
@@ -219,6 +255,182 @@ previous credential stays valid and the new one is dropped. A
 repeated request for a transfer that is `SUSPENDED`, `COMPLETED`, `TERMINATED`
 or out of sync is only answered: it still gets `201` with the transfer's
 document, and nothing is sent.
+
+## Deploying
+
+A provider with an authenticator keeps its negotiations, transfers and
+agreements, by default, in a `MultiprocessMemoryStateHandler`: in the memory
+of a `DspStateManager` process that every worker process of the server shares.
+Finalized agreements can also be kept in an *httk-store* store, which outlives
+the server. Run the server inside the manager, create the agreement store in
+the parent first, and build each worker's application in a factory:
+
+```python
+import uvicorn
+
+from httk.serve.dsp import DspAgreementEntry, DspAgreementRecord, DspStateManager
+from httk.store import Backend, SqlStore
+
+AGREEMENTS = {DspAgreementEntry: DspAgreementRecord}
+
+if __name__ == "__main__":
+    SqlStore(Backend.sqlite("agreements.sqlite"), entry_records=AGREEMENTS)  # creates it
+    with DspStateManager():
+        uvicorn.run("my.app:create_app", factory=True, workers=4)
+
+# my/app.py: create_app() builds the application shown above, in every worker, with
+#     DspProvider(..., agreement_store=SqlStore(Backend.sqlite("agreements.sqlite"), entry_records=AGREEMENTS))
+```
+
+`examples/dsp_provider.py` and `examples/dsp_store_catalogue/server.py` run
+their workers this way, without an agreement store.
+
+### State and worker processes
+
+- The lifespan of the application of `create_dsp_app` connects the handler to
+  the manager, so it must run. Keep the server's lifespan on (uvicorn's
+  default), and compose the application with `compose_asgi_apps`, which runs
+  the lifespans of what it mounts; a Starlette or FastAPI `Mount` does not. A
+  data plane of `create_data_plane_app` served alone never opens the handler.
+- The manager runs as `python -P -m httk.serve.dsp._state_server`: `-P` keeps
+  the working directory off `sys.path`, so *httk-serve* must be importable
+  without it (installed, or on `PYTHONPATH`). Its private directory (`0700`,
+  under the temporary directory, `TMPDIR`) holds its socket, connection key
+  and the session key, each readable by the server's user only. It is removed
+  when the manager stops, also when either the parent or the manager is
+  killed. If both are killed at once (`SIGKILL`), the directory and its
+  secrets are left behind under the temporary directory. Gunicorn is not
+  supported.
+- A setup that cannot work fails the startup, which makes uvicorn stop the
+  whole server: no manager, a shared secret that cannot be read, a
+  `SingleProcessMemoryStateHandler` in a worker of a manager (the
+  `HTTK_SERVE_DSP_STATE_MANAGER` environment variable is set), an
+  `AnonymousSessions` drawing its own key (the check reads
+  `key_is_generated` on the provider's authenticator itself, so an
+  authenticator wrapping `AnonymousSessions` must expose it, or be given the
+  shared key), or a manager already holding the
+  state of a provider with another `service_id`: serve each authenticated
+  provider from a server of its own, with its own `DspStateManager`. These
+  checks run only in the lifespan, and the single-process check only inside a
+  manager: a `SingleProcessMemoryStateHandler` under `--workers N` without a
+  manager is not detected, and each worker then keeps state of its own.
+- After a failed startup, uvicorn with several workers exits with status 0,
+  which a service manager watching the status does not see as a failure; a
+  single process exits with status 3.
+- A server of one process, and a provider called directly as a library
+  without the application lifespan, pass
+  `state=SingleProcessMemoryStateHandler()`; without the lifespan, the default
+  handler refuses every call. The lifespan opens a handler passed as `state`
+  but never closes it, since it may serve other providers too: its caller
+  closes it. The default handler is closed when the provider's last running
+  application stops.
+- The process limits are shared by the workers. The callback limits
+  (`callback_concurrency`, `callback_concurrency_per_host`,
+  `pending_callbacks` and `pending_callbacks_per_party`; see
+  [Process and callback limits](#process-and-callback-limits)) are per worker,
+  so the effective bounds, also the outbound bound per callback host, are the
+  limit times the number of workers. So are the waits for a callback in
+  flight: each worker lets one message per process and
+  `pending_callback_waiters_per_party` per party wait.
+
+### Agreements in a store
+
+Pass a writable *httk-store* store holding the `DspAgreementEntry` family as
+`agreement_store`. Construct (or upgrade) it in the parent process before the
+workers start, as above, which creates its metadata; each worker then
+constructs it on the existing file, and the record table is created at the
+first save.
+
+- Only the agreements of parties that never expire (`consumer_expires_at` is
+  `None`) are stored; an anonymous session's agreements are lost with it, and
+  a request presenting an expiring credential never reads the store.
+  Without `agreement_store`, an authenticated provider logs a warning at
+  startup and at its first finalization of an agreement it would have stored.
+- An agreement is stored before its finalization is sent. When the store fails
+  (three tries, about 30 s apart in all), the finalization is deferred as for
+  a callback sender without capacity, and finally given up: the negotiation
+  stays `VERIFIED`, the failure is logged as an error, and the consumer is
+  never failed for it.
+- An agreement is valid once its finalization was attempted and until its
+  negotiation is terminated. The live negotiation decides; once it is gone,
+  after a restart or an eviction, the store does: the agreement is valid while
+  a row of it exists and none is void. The consumer then requests a new
+  transfer under the stored agreement, which works as before the restart. A
+  store that cannot be read refuses a transfer request or a consumer's resume
+  with the retryable `429 service-unavailable` and `Retry-After: 30`. An
+  automatic start tries the read three times, 10 and 20 seconds apart, before
+  it is deferred like a finalization.
+- When a negotiation whose agreement may have been stored is terminated, each
+  sweep writes a void row for it, and the negotiation is not evicted until the
+  void is written. Until then, after a restart, the terminated agreement is
+  still honoured; a failing void is logged as an error and written again by
+  every sweep. A graceful shutdown also writes the voids due, before and
+  after it drains the callbacks, within `shutdown_drain`. A finalized agreement is never voided.
+
+### Sessions and restarts
+
+The manager generates the `anonymous-sessions` key and shares it with every
+worker, so a token issued by one worker is accepted by all. The key is lost
+when the manager stops, which ends every anonymous session. To keep sessions
+across restarts, keep a key of at least 32 bytes yourself and pass it as
+`AnonymousSessions(key=...)` in every worker.
+
+A full restart loses the manager's state:
+
+| Lost | Effect | Recovery |
+| --- | --- | --- |
+| Open negotiations and transfers | status queries answer not found | the consumer starts again, the same answer as after termination and eviction |
+| Data-credential digests | an old credential is refused | a new transfer under the stored agreement |
+| Session key, unless the application supplies one | anonymous sessions and their agreements end | a new session and a new negotiation |
+| Agreements of expiring parties | with an application-supplied key, sessions survive but their agreements do not | a new negotiation |
+| Agreements of non-expiring parties, without an agreement store | they are no longer valid | a new negotiation |
+| Agreements of non-expiring parties, with an agreement store | nothing | — |
+
+Every anonymous session is a new party, so the per-party limits do not bound a
+client that takes many sessions. A deployment that issues sessions freely
+should rate-limit `POST <DSP root>/session` per client at its reverse proxy,
+which alone knows the client's address.
+
+### Worker and manager loss
+
+- **A worker that dies** (killed, crashed, out of memory) leaves its
+  automatic steps owed in the manager. The next sweep of any other worker
+  (every `expiry_sweep_interval`) settles them by purpose:
+  - a step it owed but had not started sending is handed over and sent by
+    that worker;
+  - a repeated transfer start or an expiry termination it was sending is
+    released: the transfer stays started, and a later expiry run sends the
+    termination again;
+  - a termination it was sending leaves its process out of sync and not
+    terminated;
+  - any other callback it was sending (an agreement, a finalization, a
+    transfer start), whose outcome is unknown, ends in a termination with code
+    `callback-failed`, out of sync. An agreement whose finalization was being
+    sent is then voided in the store.
+
+  uvicorn starts a replacement worker. A worker counts as dead once
+  its process has exited, which the manager sees through a `pidfd` on Linux
+  (elsewhere through `os.kill(pid, 0)`, which a reused pid can fool); a
+  stalled worker is not dead.
+- **A worker that stops** (`limit_max_requests`, the server's shutdown)
+  waits up to `shutdown_drain`, 45 s by default, for its queued and running
+  callbacks, then cancels the rest and leaves them to the other
+  workers' recovery. At a full shutdown nothing recovers them: they are lost
+  with the state. Give the service manager a stop timeout longer than
+  `shutdown_drain`. A stopping worker closes the connections it accepted but
+  has not read a request from, so clients may see a dropped connection when a
+  worker recycles: retry idempotent requests.
+- **The manager that dies** stops the server: the parent logs it as
+  critical, removes the manager's directory and sends itself `SIGTERM`, so
+  uvicorn shuts the workers down and exits, with status 0 as for any stop.
+  Have the service manager restart the server on every exit (systemd's
+  `Restart=always`), not only on failure. A worker whose connection to the
+  manager is lost logs it as critical and stops.
+- **A hung manager** hangs the DSP calls of every worker: only the manager's
+  exit is detected.
+- **A hung store** delays finalizations and voids, and a worker's shutdown
+  waits for a store write already started; reads are abandoned when their
+  request is.
 
 ## Untrusted input: limits, identifiers and no echo
 
@@ -246,8 +458,10 @@ than ten levels):
 | `processes` | 100 000 | retained negotiations and transfers in total; a creation beyond it answers `429` |
 | `pending_callbacks_per_party` | 16 | automatic callbacks of one party admitted and not yet delivered (waiting or being delivered); a request that would schedule one more answers `429`. Expiry terminations of one party are bounded by the same number, counted separately |
 | `pending_callbacks` | 1024 | automatic callbacks admitted and not yet delivered in total; a request that would schedule one more answers `429`. Expiry terminations are bounded by the same number, counted separately |
+| `pending_callback_wait_seconds` | 2 | longest wait of a consumer message for a provider callback of its process in flight (twice that for a verification or resume); a message still refused then answers `429 service-unavailable` with `Retry-After: 1`. `0` answers it at once. Keep it well below the callback timeout |
+| `pending_callback_waiters_per_party` | 16 | consumer messages of one party waiting for a callback in flight, per worker; one more, or a second one for the same process, answers that retryable `429` at once |
 | `terminal_retention_seconds` | 604 800 (7 days) | how long a terminated or completed process is retained after it became terminal |
-| `agreement_retention_seconds` | 2 592 000 (30 days) | how long a finalized negotiation and its agreement are retained after finalization, for a party that never expires |
+| `agreement_retention_seconds` | 2 592 000 (30 days) | how long a finalized negotiation and its agreement are retained after finalization, for a party that never expires; with an agreement store, the agreement itself stays valid from the store afterwards |
 | `expired_party_grace_seconds` | 3600 (1 hour) | how long the records of an expired party are retained after its expiry |
 
 ```python
@@ -369,7 +583,8 @@ Every process a party creates is retained, and every automatic callback it
 causes is sent by the provider, so both are bounded per party and in total.
 A refused request answers `429` with the DSP error document of its area, a
 fixed reason, `providerPid` and `consumerPid` only of the party's own process
-(otherwise `""`), and `Retry-After: 30`; it stores and schedules nothing.
+(otherwise `""`), and `Retry-After: 30` (`Retry-After: 1` for a callback in
+flight, below); it stores and schedules nothing.
 
 - **Processes.** `negotiations/request` and a `transfers/request` for a new
   transfer are refused with code `too-many-processes` when the party already
@@ -393,8 +608,16 @@ fixed reason, `providerPid` and `consumerPid` only of the party's own process
   sent schedules nothing more and needs no admission. The admission is taken atomically with the state change it
   follows, so a refused request leaves the process as it was. Every other
   consumer message (a counter-request, an `ACCEPTED` event, a resume,
-  suspension, completion or termination) schedules nothing and never answers
-  `429`.
+  suspension, completion or termination) schedules nothing and is never
+  refused for these limits; a resume also answers `429 service-unavailable`
+  when the [agreement store](#agreements-in-a-store) cannot be read.
+- **Callbacks in flight.** Any consumer message to an existing process
+  answers `429 service-unavailable` with `Retry-After: 1` when a provider
+  callback of the process is still in flight after
+  `pending_callback_wait_seconds`, or at once when the process already has a
+  message waiting in that worker, or the party
+  `pending_callback_waiters_per_party` (see
+  [Provider modes and consumer identity](#provider-modes-and-consumer-identity)).
 
 Automatic callbacks are delivered by a scheduler that the provider owns:
 pending callbacks wait in one queue per party, and whenever one of the
@@ -460,13 +683,14 @@ slot while a timed-out name resolution of it still runs in the resolver thread
 callback to that host can also wait for the system resolver to return. A provider method called directly
 (such as `send_offer()`) is not scheduled and uses the default sender's slots
 alongside the scheduler. A deployment that issues sessions freely should
-rate-limit session issuance per client at its reverse proxy, which alone knows
-the client's address.
+rate-limit session issuance at its reverse proxy (see
+[Sessions and restarts](#sessions-and-restarts)).
 
 ### Retention and eviction
 
-Process state is in memory only: a restart loses every process and agreement,
-and agreements are not durable. Each run of the expiry sweep (see
+Process state is in memory only: a restart loses every process, and every
+agreement not kept in an [agreement store](#agreements-in-a-store) (see
+[Sessions and restarts](#sessions-and-restarts)). Each run of the expiry sweep (see
 [Expired consumers](#expired-consumers)) also calls
 `DspProvider.evict_records()`, which evicts, by the provider's `utc_clock`:
 
@@ -479,11 +703,15 @@ and agreements are not durable. Each run of the expiry sweep (see
 3. a finalized negotiation and its agreement as soon as its consumer has
    expired, or, for a consumer that never expires, finalized for at least
    `agreement_retention_seconds`. A finalized negotiation of a consumer that
-   has not expired yet is kept.
+   has not expired yet is kept. With an agreement store, an evicted agreement
+   of a consumer that never expires stays valid from the store, so this rule
+   and `agreement_retention_seconds` bound only its negotiation's record, not
+   the agreement's life.
 
 Rules 2 and 3 never evict a process with a callback reserved, waiting or being
 delivered, nor a finalized negotiation whose agreement a transfer that is not
-terminal still uses. Before the grace period of rule 1 ends, an expired
+terminal still uses, nor a terminated negotiation whose agreement's void is
+still due in the agreement store. Before the grace period of rule 1 ends, an expired
 party's open processes are kept, so that their terminations can be sent.
 Eviction removes a
 process together with every index entry pointing at it: its agreement, its
@@ -726,13 +954,15 @@ harmless.
 
 `terminate_expired()` reserves every termination it takes at once, before any
 waits for a delivery slot. With many expired processes, a request for a process
-whose termination is still waiting therefore answers `400 invalid-transition`
-until the termination has been sent. Its party can no longer authenticate by then, unless
+whose termination is still waiting therefore waits for it, and is refused as
+its expired party is, with the authenticator's challenge, once the provider's
+clock has passed the party's expiry; `400 invalid-transition` once the
+termination has been sent. Its party can no longer authenticate by then, unless
 the authenticator and the provider disagree on the time. To keep them agreeing,
 give both the same clock:
 
 ```python
-sessions = AnonymousSessions(clock=clock)
+sessions = AnonymousSessions(key=key, clock=clock)
 provider = DspProvider(config, store=store, authenticator=sessions, utc_clock=sessions.clock)
 ```
 
